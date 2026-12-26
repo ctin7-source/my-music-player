@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Minimize2, Pencil, Check, X } from "lucide-react";
+import { Minimize2, Pencil, Check, X, Search } from "lucide-react";
 import { fetchAndSaveLyrics, parseLrc, saveTrackLyrics } from "../lib/lyrics";
 
 export default function LyricsView({
@@ -47,6 +47,20 @@ export default function LyricsView({
   }, [track?.id]);
 
   const parsed = useMemo(() => parseLrc(rawLyrics), [rawLyrics]);
+
+  const searchUrl = useMemo(() => {
+    if (!track) return "https://www.google.com";
+    const artistPart =
+      track.artist && track.artist !== "Неизвестный исполнитель"
+        ? track.artist.trim()
+        : "";
+    const titlePart = (track.title || "").trim();
+    const query = [artistPart, titlePart, "текст песни lyrics"]
+      .filter(Boolean)
+      .join(" ");
+    // Для Яндекса замени URL на: `https://yandex.ru/search/?text=${encodeURIComponent(query)}`
+    return `https://www.google.com/search?q=${encodeURIComponent(query)}`;
+  }, [track?.artist, track?.title]);
 
   const activeIndex = useMemo(() => {
     if (!parsed.synced || parsed.lines.length === 0) return -1;
@@ -194,14 +208,26 @@ export default function LyricsView({
               <div className="text-lg text-[#8A8A8A]">
                 Текст для этого трека не найден на lrclib.net.
               </div>
-              <button
-                type="button"
-                onClick={handleOpenEditor}
-                className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-medium bg-[#181818] border border-[#2A2A2A] text-[#FFFFFF] hover:bg-[#202020] transition-colors"
-              >
-                <Pencil size={14} strokeWidth={1.75} />
-                <span>Добавить текст вручную</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={handleOpenEditor}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-medium bg-[#181818] border border-[#2A2A2A] text-[#FFFFFF] hover:bg-[#202020] transition-colors"
+                >
+                  <Pencil size={14} strokeWidth={1.75} />
+                  <span>Добавить текст вручную</span>
+                </button>
+
+                <a
+                  href={searchUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-medium bg-[#181818] border border-[#2A2A2A] text-[#F5F5F5] hover:bg-[#202020] hover:text-[#FFFFFF] transition-colors"
+                >
+                  <Search size={14} strokeWidth={1.75} />
+                  <span>Найти текст в поиске</span>
+                </a>
+              </div>
             </div>
           )}
 
