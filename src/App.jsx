@@ -1,11 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "./lib/supabase";
-import { getSavedToken, requestGoogleToken } from "./lib/googleDrive";
+import {
+  clearSavedToken,
+  fetchGoogleUserEmail,
+  getSavedToken,
+  logoutGoogle,
+  requestGoogleToken,
+} from "./lib/googleDrive";
 import {
   getAudioObjectUrl,
   getCachedAudioIds,
   getCoverObjectUrl,
 } from "./lib/mediaCache";
+import AuthScreen from "./components/AuthScreen";
 import Sidebar from "./components/Sidebar";
 import TrackList from "./components/TrackList";
 import VolumeBar from "./components/VolumeBar";
@@ -14,10 +21,34 @@ import LyricsView from "./components/LyricsView";
 
 const FADE_OUT_SECONDS = 4;
 
+function normalizeEmail(email) {
+  return (email || "").trim().toLowerCase();
+}
+
+function getUserDisplayName(userRow) {
+  const name = (userRow?.name || userRow?.display_name || "").trim();
+  if (name) return name;
+  const email = normalizeEmail(userRow?.email);
+  return email ? email.split("@")[0] : "Друг";
+}
+
 export default function App() {
-  const [tracks, setTracks] = useState([]);
-  const [activeTab, setActiveTab] = useState("all"); // "all" | "liked"
-  const [currentTrack, setCurrentTrack] = useState(null);
+  // Авторизация и проверка доступа
+  const [authStatus, setAuthStatus] = useState(() =>
+    getSavedToken() ? "checking" : "unauthenticated"
+  ); // "checking" | "unauthenticated" | "denied" | "allowed"
+  const [authError, setAuthError] = useState("");
+  const [isAuthenticating, setIsAuthenticating] = useState(false);
+  const [accessToken, setAccessToken] = useState(() => getSavedToken());
+  const [currentUserEmail, setCurrentUserEmail] = useState(null);
+  const [allowedUsers, setAllowedUsers] = useState([]);
+
+  // Данные плеера
+  const [rawTracks, setRawTracks] = useState([]);
+  const [likedIds, setLikedIds] = useState(new Set());
+  const [useUserLikesTable, setUseUserLikesTable] = useState(true);
+  const [activeView, setActiveView] = useState({ type: "my" }); // "my" | "liked" | "friend"
+  const [currentTrackId, setCurrentTrackId] = useState(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -28,7 +59,6 @@ export default function App() {
   const [shuffle, setShuffle] = useState(false);
   const [repeatMode, setRepeatMode] = useState("all"); // "off" | "all" | "one"
   const [isLyricsOpen, setIsLyricsOpen] = useState(false);
-  const [accessToken, setAccessToken] = useState(() => getSavedToken());
   const [cachedIds, setCachedIds] = useState(new Set());
   const [isLoading, setIsLoading] = useState(false);
   const [statusMessage, setStatusMessage] = useState("");
@@ -46,38 +76,241 @@ export default function App() {
     localStorage.setItem("player_volume", String(volume));
   }, [volume]);
 
-  // Загрузка списка треков из Supabase
-  const loadTracks = useCallback(async () => {
-    setIsLoading(true);
-    const { data, error } = await supabase
-      .from("tracks")
-      .select("*")
-      .order("created_at", { ascending: false });
+  // Загрузка списка треков, друзей и лайков (вызывается ТОЛЬКО после допуска)
+  const loadLibrary = useCallback(async (userEmail) => {
+    const email = normalizeEmail(userEmail);
+    if (!email) return;
 
-    if (error) {
-      setStatusMessage("Ошибка загрузки базы Supabase: " + error.message);
-    } else if (data) {
-      setTracks(data);
-      const cached = await getCachedAudioIds(data.map((t) => t.drive_audio_id));
-      setCachedIds(cached);
+    setIsLoading(true);
+    setStatusMessage("");
+
+    const [tracksRes, usersRes, likesRes] = await Promise.all([
+      supabase
+        .from("tracks")
+        .select("*")
+        .order("created_at", { ascending: false }),
+      supabase.from("allowed_users").select("*"),
+      supabase
+        .from("user_likes")
+        .select("track_id")
+        .eq("user_email", email),
+    ]);
+
+    if (usersRes.data) {
+      setAllowedUsers(usersRes.data);
     }
+
+    if (tracksRes.error) {
+      setStatusMessage("Ошибка загрузки базы Supabase: " + tracksRes.error.message);
+      setIsLoading(false);
+      return;
+    }
+
+    const loadedTracks = tracksRes.data || [];
+    setRawTracks(loadedTracks);
+
+    if (!likesRes.error && Array.isArray(likesRes.data)) {
+      setUseUserLikesTable(true);
+      setLikedIds(new Set(likesRes.data.map((row) => row.track_id)));
+    } else {
+      // Запасной режим, если таблица user_likes ещё не создана в Supabase
+      setUseUserLikesTable(false);
+      setLikedIds(
+        new Set(loadedTracks.filter((t) => t.is_liked).map((t) => t.id))
+      );
+    }
+
+    const cached = await getCachedAudioIds(
+      loadedTracks.map((t) => t.drive_audio_id)
+    );
+    setCachedIds(cached);
     setIsLoading(false);
   }, []);
 
+  // Проверка токена Google -> получение email -> проверка в allowed_users
+  const verifySessionWithToken = useCallback(
+    async (token) => {
+      setAuthStatus("checking");
+      setAuthError("");
+
+      try {
+        const email = await fetchGoogleUserEmail(token);
+        setCurrentUserEmail(email);
+
+        const { data: users, error } = await supabase
+          .from("allowed_users")
+          .select("*");
+
+        if (error) {
+          throw new Error("Ошибка проверки доступа в Supabase: " + error.message);
+        }
+
+        const list = users || [];
+        const matchedUser = list.find(
+          (u) => normalizeEmail(u.email) === email
+        );
+
+        if (!matchedUser) {
+          setAllowedUsers([]);
+          setAuthStatus("denied");
+          return;
+        }
+
+        setAllowedUsers(list);
+        setAuthStatus("allowed");
+        await loadLibrary(email);
+      } catch (err) {
+        if (err.message === "AUTH_EXPIRED") {
+          clearSavedToken();
+          setAccessToken(null);
+          setCurrentUserEmail(null);
+          setAuthStatus("unauthenticated");
+          return;
+        }
+        setAuthError(err.message);
+        setAuthStatus("unauthenticated");
+      }
+    },
+    [loadLibrary]
+  );
+
+  // Автопроверка сохранённого токена при открытии страницы
   useEffect(() => {
-    loadTracks();
-  }, [loadTracks]);
+    const saved = getSavedToken();
+    if (saved) {
+      verifySessionWithToken(saved);
+    } else {
+      setAuthStatus("unauthenticated");
+    }
+  }, [verifySessionWithToken]);
 
-  const visibleTracks = useMemo(() => {
-    return activeTab === "liked" ? tracks.filter((t) => t.is_liked) : tracks;
-  }, [tracks, activeTab]);
+  const handleLogin = async () => {
+    setIsAuthenticating(true);
+    setAuthError("");
+    try {
+      const token = await requestGoogleToken("select_account");
+      setAccessToken(token);
+      await verifySessionWithToken(token);
+    } catch (err) {
+      setAuthError("Не удалось войти через Google: " + err.message);
+      setAuthStatus("unauthenticated");
+    } finally {
+      setIsAuthenticating(false);
+    }
+  };
 
-  const likedCount = useMemo(
-    () => tracks.filter((t) => t.is_liked).length,
+  const handleLogout = () => {
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.removeAttribute("src");
+      audioRef.current.load();
+    }
+    if (objectUrlRef.current) {
+      URL.revokeObjectURL(objectUrlRef.current);
+      objectUrlRef.current = null;
+    }
+
+    logoutGoogle(accessToken);
+    setAccessToken(null);
+    setCurrentUserEmail(null);
+    setAllowedUsers([]);
+    setRawTracks([]);
+    setLikedIds(new Set());
+    setCurrentTrackId(null);
+    setIsPlaying(false);
+    setCurrentTime(0);
+    setDuration(0);
+    setIsLyricsOpen(false);
+    setActiveView({ type: "my" });
+    setStatusMessage("");
+    setAuthError("");
+    setAuthStatus("unauthenticated");
+  };
+
+  // Треки с учётом персонального флага is_liked
+  const tracks = useMemo(() => {
+    return rawTracks.map((t) => ({
+      ...t,
+      is_liked: likedIds.has(t.id),
+    }));
+  }, [rawTracks, likedIds]);
+
+  const currentTrack = useMemo(
+    () => tracks.find((t) => t.id === currentTrackId) || null,
+    [tracks, currentTrackId]
+  );
+
+  const currentUserName = useMemo(() => {
+    const me = allowedUsers.find(
+      (u) => normalizeEmail(u.email) === currentUserEmail
+    );
+    return me ? getUserDisplayName(me) : "";
+  }, [allowedUsers, currentUserEmail]);
+
+  const myTracks = useMemo(() => {
+    if (!currentUserEmail) return [];
+    return tracks.filter(
+      (t) => normalizeEmail(t.owner_email) === currentUserEmail
+    );
+  }, [tracks, currentUserEmail]);
+
+  const likedTracks = useMemo(
+    () => tracks.filter((t) => t.is_liked),
     [tracks]
   );
 
-  // Инициализация Web Audio API (один раз на элемент <audio>)
+  const friends = useMemo(() => {
+    return allowedUsers
+      .filter((u) => {
+        const em = normalizeEmail(u.email);
+        return em && em !== currentUserEmail;
+      })
+      .map((u) => {
+        const em = normalizeEmail(u.email);
+        const count = tracks.filter(
+          (t) => normalizeEmail(t.owner_email) === em
+        ).length;
+        return {
+          email: em,
+          name: getUserDisplayName(u),
+          count,
+        };
+      });
+  }, [allowedUsers, currentUserEmail, tracks]);
+
+  const visibleTracks = useMemo(() => {
+    if (activeView.type === "my") return myTracks;
+    if (activeView.type === "liked") return likedTracks;
+    if (activeView.type === "friend") {
+      return tracks.filter(
+        (t) => normalizeEmail(t.owner_email) === activeView.email
+      );
+    }
+    return myTracks;
+  }, [activeView, myTracks, likedTracks, tracks]);
+
+  const sectionMeta = useMemo(() => {
+    if (activeView.type === "friend") {
+      return {
+        title: `Друзья · ${activeView.name}`,
+        empty: `У пользователя ${activeView.name} пока нет загруженных треков.`,
+      };
+    }
+    if (activeView.type === "liked") {
+      return {
+        title: null,
+        empty:
+          "В «Любимом» пока пусто. Нажми на сердце у любого своего трека или трека друга.",
+      };
+    }
+    return {
+      title: null,
+      empty:
+        "В «Моих треках» пока нет музыки. Загрузи треки через Telegram-бота или привяжи owner_email в Supabase.",
+    };
+  }, [activeView]);
+
+  // Инициализация Web Audio API
   const ensureAudioGraph = useCallback(() => {
     const audio = audioRef.current;
     if (!audio) return;
@@ -125,20 +358,9 @@ export default function App() {
     gainNode.gain.setTargetAtTime(targetGain, ctx.currentTime, 0.04);
   }, []);
 
-  // Обновление громкости при движении правого ползунка
   useEffect(() => {
     applyGainWithFade();
   }, [volume, applyGainWithFade]);
-
-  const handleConnectDrive = async () => {
-    try {
-      setStatusMessage("");
-      const token = await requestGoogleToken("consent");
-      setAccessToken(token);
-    } catch (err) {
-      setStatusMessage("Не удалось подключить Google Диск: " + err.message);
-    }
-  };
 
   // Запуск конкретного трека
   const playTrack = useCallback(
@@ -148,7 +370,7 @@ export default function App() {
       if (!audio) return;
 
       ensureAudioGraph();
-      setCurrentTrack(track);
+      setCurrentTrackId(track.id);
       setStatusMessage("");
 
       try {
@@ -157,7 +379,10 @@ export default function App() {
         try {
           url = await getAudioObjectUrl(track.drive_audio_id, token);
         } catch (err) {
-          if (err.message === "AUTH_REQUIRED" || err.message === "AUTH_EXPIRED") {
+          if (
+            err.message === "AUTH_REQUIRED" ||
+            err.message === "AUTH_EXPIRED"
+          ) {
             token = await requestGoogleToken("");
             setAccessToken(token);
             url = await getAudioObjectUrl(track.drive_audio_id, token);
@@ -174,7 +399,6 @@ export default function App() {
         audio.src = url;
         audio.currentTime = 0;
 
-        // Сброс усиления к текущей громкости перед стартом
         if (gainNodeRef.current && audioCtxRef.current) {
           gainNodeRef.current.gain.cancelScheduledValues(
             audioCtxRef.current.currentTime
@@ -187,8 +411,6 @@ export default function App() {
 
         await audio.play();
         setIsPlaying(true);
-
-        // Помечаем трек как закэшированный офлайн
         setCachedIds((prev) => new Set(prev).add(track.drive_audio_id));
       } catch (err) {
         setIsPlaying(false);
@@ -200,7 +422,6 @@ export default function App() {
 
   const handleSelectTrack = (track) => {
     if (currentTrack?.id === track.id) {
-      // Нажатие на уже активный трек открывает режим текста
       setIsLyricsOpen(true);
       return;
     }
@@ -277,34 +498,50 @@ export default function App() {
     [applyGainWithFade]
   );
 
+  // Лайк: добавляет трек (свой или друга) в «Любимое» текущего пользователя
   const handleToggleLike = async (track) => {
-    const nextLiked = !track.is_liked;
+    const nextLiked = !likedIds.has(track.id);
 
-    // Оптимистичное обновление интерфейса
-    setTracks((prev) =>
-      prev.map((t) => (t.id === track.id ? { ...t, is_liked: nextLiked } : t))
-    );
-    if (currentTrack?.id === track.id) {
-      setCurrentTrack((prev) => ({ ...prev, is_liked: nextLiked }));
+    setLikedIds((prev) => {
+      const next = new Set(prev);
+      if (nextLiked) next.add(track.id);
+      else next.delete(track.id);
+      return next;
+    });
+
+    let error = null;
+    if (useUserLikesTable && currentUserEmail) {
+      if (nextLiked) {
+        const res = await supabase.from("user_likes").upsert(
+          { user_email: currentUserEmail, track_id: track.id },
+          { onConflict: "user_email,track_id" }
+        );
+        error = res.error;
+      } else {
+        const res = await supabase
+          .from("user_likes")
+          .delete()
+          .eq("user_email", currentUserEmail)
+          .eq("track_id", track.id);
+        error = res.error;
+      }
+    } else {
+      const res = await supabase
+        .from("tracks")
+        .update({ is_liked: nextLiked })
+        .eq("id", track.id);
+      error = res.error;
     }
-
-    const { error } = await supabase
-      .from("tracks")
-      .update({ is_liked: nextLiked })
-      .eq("id", track.id);
 
     if (error) {
       setStatusMessage("Не удалось сохранить лайк: " + error.message);
-      loadTracks();
+      loadLibrary(currentUserEmail);
     }
   };
 
-  const handleLyricsLoaded = (trackId, lrc) => {
-    setTracks((prev) =>
-      prev.map((t) => (t.id === trackId ? { ...t, lyrics: lrc } : t))
-    );
-    setCurrentTrack((prev) =>
-      prev?.id === trackId ? { ...prev, lyrics: lrc } : prev
+  const handleLyricsLoaded = (trackId, lyrics) => {
+    setRawTracks((prev) =>
+      prev.map((t) => (t.id === trackId ? { ...t, lyrics } : t))
     );
   };
 
@@ -314,9 +551,15 @@ export default function App() {
     );
   };
 
-  // Привязка системных клавиш (Windows 10) и экрана блокировки (Android) через Media Session API
+  // Media Session API (клавиши Windows 10 и экран блокировки Android)
   useEffect(() => {
-    if (!("mediaSession" in navigator) || !currentTrack) return;
+    if (
+      authStatus !== "allowed" ||
+      !("mediaSession" in navigator) ||
+      !currentTrack
+    ) {
+      return;
+    }
 
     let active = true;
     const updateMetadata = async () => {
@@ -354,6 +597,7 @@ export default function App() {
       active = false;
     };
   }, [
+    authStatus,
     currentTrack,
     accessToken,
     handleTogglePlay,
@@ -362,9 +606,9 @@ export default function App() {
     handleSeek,
   ]);
 
-  // Синхронизация прогресса в Media Session
   useEffect(() => {
     if (
+      authStatus === "allowed" &&
       "mediaSession" in navigator &&
       "setPositionState" in navigator.mediaSession &&
       duration > 0
@@ -379,9 +623,9 @@ export default function App() {
         // Игнорируем временные расхождения при переключении трека
       }
     }
-  }, [currentTime, duration]);
+  }, [authStatus, currentTime, duration]);
 
-  // Обработка событий элемента <audio> и плавный цикл Fade-out
+  // События элемента <audio>
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
@@ -408,7 +652,21 @@ export default function App() {
       audio.removeEventListener("play", onPlay);
       audio.removeEventListener("pause", onPause);
     };
-  }, [handleNext, applyGainWithFade]);
+  }, [authStatus, handleNext, applyGainWithFade]);
+
+  // Закрытый экран входа / отказа — плеер не рендерится до прохождения проверки
+  if (authStatus !== "allowed") {
+    return (
+      <AuthScreen
+        status={authStatus}
+        userEmail={currentUserEmail}
+        error={authError}
+        isAuthenticating={isAuthenticating}
+        onLogin={handleLogin}
+        onLogout={handleLogout}
+      />
+    );
+  }
 
   return (
     <div className="h-full flex flex-col bg-[#0F0F0F] text-[#F5F5F5]">
@@ -417,13 +675,14 @@ export default function App() {
       {/* Рабочая область: 3 колонки на ПК, адаптивная колонка на Android */}
       <div className="flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden">
         <Sidebar
-          activeTab={activeTab}
-          onSelectTab={setActiveTab}
-          totalCount={tracks.length}
-          likedCount={likedCount}
-          isDriveConnected={Boolean(accessToken)}
-          onConnectDrive={handleConnectDrive}
-          onRefresh={loadTracks}
+          activeView={activeView}
+          onSelectView={setActiveView}
+          myCount={myTracks.length}
+          likedCount={likedTracks.length}
+          friends={friends}
+          currentUserName={currentUserName}
+          onRefresh={() => loadLibrary(currentUserEmail)}
+          onLogout={handleLogout}
           isLoading={isLoading}
         />
 
@@ -433,8 +692,8 @@ export default function App() {
           isPlaying={isPlaying}
           cachedIds={cachedIds}
           accessToken={accessToken}
-          isDriveConnected={Boolean(accessToken)}
-          onConnectDrive={handleConnectDrive}
+          sectionTitle={sectionMeta.title}
+          emptyMessage={sectionMeta.empty}
           onSelectTrack={handleSelectTrack}
           onToggleLike={handleToggleLike}
           statusMessage={statusMessage}
