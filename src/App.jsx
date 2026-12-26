@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Menu, LogOut, LogIn } from "lucide-react";
 import { supabase } from "./lib/supabase";
 import {
   clearTokenOnly,
@@ -24,16 +25,17 @@ import LyricsView from "./components/LyricsView";
 const FADE_OUT_SECONDS = 4;
 const AUTH_CHECK_TIMEOUT_MS = 3000;
 
-const IS_MOBILE_UA =
-  typeof navigator !== "undefined" &&
-  /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
-
 function isMobileViewport() {
   return typeof window !== "undefined" && window.innerWidth < 768;
 }
 
 function normalizeEmail(email) {
   return (email || "").trim().toLowerCase();
+}
+
+function isValidEmail(email) {
+  const normalized = normalizeEmail(email);
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized);
 }
 
 function getUserDisplayName(userRow) {
@@ -53,14 +55,20 @@ function withTimeout(promise, ms, errorMessage = "TIMEOUT") {
 }
 
 export default function App() {
-  const initialSession = useMemo(() => getSavedSession(), []);
+  const initialSession = useMemo(() => {
+    const s = getSavedSession();
+    const validEmail = isValidEmail(s.userEmail) ? s.userEmail : null;
+    if (!validEmail && s.userEmail) {
+      // Очищаем повреждённое значение в localStorage
+      logoutGoogle(null);
+    }
+    return { ...s, userEmail: validEmail };
+  }, []);
 
-  // Если user_email уже сохранён в localStorage — сразу открываем интерфейс без экрана ожидания
-  const [authStatus, setAuthStatus] = useState(() => {
-    if (initialSession.userEmail) return "allowed";
-    if (initialSession.isTokenValid) return "checking";
-    return "unauthenticated";
-  });
+  // Если user_email пустой или недействителен — сразу показываем экран входа <AuthScreen />
+  const [authStatus, setAuthStatus] = useState(() =>
+    initialSession.userEmail ? "allowed" : "unauthenticated"
+  );
   const [authError, setAuthError] = useState("");
   const [isAuthenticating, setIsAuthenticating] = useState(false);
   const [accessToken, setAccessToken] = useState(
@@ -73,8 +81,13 @@ export default function App() {
     () => initialSession.userName
   );
   const [allowedUsers, setAllowedUsers] = useState([]);
-  const [needsDriveReauth, setNeedsDriveReauth] = useState(false);
+  const [needsDriveReauth, setNeedsDriveReauth] = useState(
+    () => Boolean(initialSession.userEmail) && !initialSession.isTokenValid
+  );
   const [isReauthingDrive, setIsReauthingDrive] = useState(false);
+
+  // Мобильное выдвижное меню
+  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
   // Данные плеера
   const [rawTracks, setRawTracks] = useState([]);
@@ -86,7 +99,7 @@ export default function App() {
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
 
-  // На мобильном экране (< 768px) всегда стартуем со 100% громкостью, игнорируя 0 из localStorage
+  // На мобильном экране (< 768px) всегда громкость 100%
   const [volume, setVolume] = useState(() => {
     if (isMobileViewport()) return 1;
     const saved = Number(localStorage.getItem("player_volume"));
@@ -100,11 +113,8 @@ export default function App() {
   const [isLoading, setIsLoading] = useState(false);
   const [statusMessage, setStatusMessage] = useState("");
 
-  // Аудио и Web Audio API ссылки
+  // Чистый нативный HTML5 <audio> (без AudioContext)
   const audioRef = useRef(null);
-  const audioCtxRef = useRef(null);
-  const gainNodeRef = useRef(null);
-  const sourceNodeRef = useRef(null);
   const objectUrlRef = useRef(null);
   const volumeRef = useRef(volume);
   const playRequestIdRef = useRef(0);
@@ -118,7 +128,7 @@ export default function App() {
     }
   }, [volume]);
 
-  // При монтировании плеера на мобильной ширине принудительно выставляем audio.muted = false и audio.volume = 1
+  // При входе в плеер на телефоне принудительно выставляем audio.muted = false и audio.volume = 1
   useEffect(() => {
     if (authStatus !== "allowed") return;
     const audio = audioRef.current;
@@ -135,12 +145,13 @@ export default function App() {
     }
   }, [authStatus]);
 
-  // Загрузка библиотеки треков и лайков из Supabase
+  // Загрузка списка треков, друзей и лайков из Supabase
   const loadLibrary = useCallback(async (userEmail) => {
     const email = normalizeEmail(userEmail);
-    if (!email) return;
+    if (!isValidEmail(email)) return;
 
     setIsLoading(true);
+    setStatusMessage("");
 
     try {
       const [tracksRes, usersRes, likesRes] = await Promise.all([
@@ -171,7 +182,6 @@ export default function App() {
         setStatusMessage(
           "Ошибка загрузки базы Supabase: " + tracksRes.error.message
         );
-        setIsLoading(false);
         return;
       }
 
@@ -193,13 +203,15 @@ export default function App() {
       );
       setCachedIds(cached);
     } catch (err) {
-      setStatusMessage("Ошибка сети при обновлении списка: " + err.message);
+      setStatusMessage(
+        "Не удалось загрузить треки: " + (err?.message || String(err))
+      );
     } finally {
       setIsLoading(false);
     }
   }, []);
 
-  // Проверка email в allowed_users с жёстким таймаутом 3 секунды
+  // Проверка email в таблице allowed_users (таймаут 3 секунды)
   const checkAllowedUser = useCallback(async (email) => {
     const normalized = normalizeEmail(email);
     const { data, error } = await withTimeout(
@@ -217,7 +229,7 @@ export default function App() {
     return { list, matched };
   }, []);
 
-  // Полная проверка нового входа через токен Google
+  // Проверка нового входа через токен Google
   const verifySessionWithToken = useCallback(
     async (token) => {
       setAuthStatus("checking");
@@ -263,57 +275,57 @@ export default function App() {
     [checkAllowedUser, loadLibrary]
   );
 
-  // Старт приложения: мгновенный вход для сохранённого user_email + фоновая проверка
+  // Старт приложения
   useEffect(() => {
     let active = true;
     const session = getSavedSession();
 
-    if (session.userEmail) {
-      loadLibrary(session.userEmail);
-
-      checkAllowedUser(session.userEmail)
-        .then(({ list, matched }) => {
-          if (!active) return;
-          if (!matched) {
-            setAuthStatus("denied");
-            return;
-          }
-          const resolvedName = getUserDisplayName(matched);
-          setAllowedUsers(list);
-          setSavedUserName(resolvedName);
-          saveUserSession({ email: session.userEmail, name: resolvedName });
-        })
-        .catch(() => {
-          // При офлайне или таймауте > 3 сек оставляем пользователя в плеере (кэш работает)
-        });
-
-      if (!session.isTokenValid) {
-        refreshTokenSilently(session.userEmail)
-          .then((newToken) => {
-            if (!active) return;
-            setAccessToken(newToken);
-            setNeedsDriveReauth(false);
-          })
-          .catch(() => {
-            if (!active) return;
-            setNeedsDriveReauth(true);
-          });
-      }
+    if (!isValidEmail(session.userEmail)) {
+      setAuthStatus("unauthenticated");
       return () => {
         active = false;
       };
     }
 
-    if (session.isTokenValid && session.accessToken) {
-      verifySessionWithToken(session.accessToken);
-    } else {
-      setAuthStatus("unauthenticated");
+    // 1. Сразу грузим список треков, не блокируя интерфейс
+    loadLibrary(session.userEmail);
+
+    // 2. В фоне проверяем, что email всё ещё в allowed_users (таймаут 3 сек)
+    checkAllowedUser(session.userEmail)
+      .then(({ list, matched }) => {
+        if (!active) return;
+        if (!matched) {
+          logoutGoogle(null);
+          setAuthStatus("denied");
+          return;
+        }
+        const resolvedName = getUserDisplayName(matched);
+        setAllowedUsers(list);
+        setSavedUserName(resolvedName);
+        saveUserSession({ email: session.userEmail, name: resolvedName });
+      })
+      .catch(() => {
+        // Офлайн или таймаут: оставляем в плеере, чтобы кэшированные треки играли
+      });
+
+    // 3. Если токен Диска истёк — пробуем тихо обновить его в фоне
+    if (!session.isTokenValid) {
+      refreshTokenSilently(session.userEmail)
+        .then((newToken) => {
+          if (!active) return;
+          setAccessToken(newToken);
+          setNeedsDriveReauth(false);
+        })
+        .catch(() => {
+          if (!active) return;
+          setNeedsDriveReauth(true);
+        });
     }
 
     return () => {
       active = false;
     };
-  }, [checkAllowedUser, loadLibrary, verifySessionWithToken]);
+  }, [checkAllowedUser, loadLibrary]);
 
   // Заблаговременное тихое обновление токена за 2 минуты до истечения (раз в час)
   useEffect(() => {
@@ -358,7 +370,6 @@ export default function App() {
     }
   };
 
-  // Ручное обновление токена по кнопке в плашке (без сброса интерфейса)
   const handleReauthDrive = async () => {
     setIsReauthingDrive(true);
     setStatusMessage("");
@@ -390,6 +401,7 @@ export default function App() {
     playRequestIdRef.current += 1;
     isTrackLoadingRef.current = false;
     playPromiseRef.current = null;
+    setIsMobileMenuOpen(false);
 
     if (audioRef.current) {
       audioRef.current.removeAttribute("src");
@@ -482,6 +494,12 @@ export default function App() {
     return myTracks;
   }, [activeView, myTracks, likedTracks, tracks]);
 
+  const mobileHeaderTitle = useMemo(() => {
+    if (activeView.type === "liked") return `Любимое (${likedTracks.length})`;
+    if (activeView.type === "friend") return activeView.name;
+    return `Мои треки (${myTracks.length})`;
+  }, [activeView, myTracks.length, likedTracks.length]);
+
   const sectionMeta = useMemo(() => {
     if (activeView.type === "friend") {
       return {
@@ -499,41 +517,12 @@ export default function App() {
     return {
       title: null,
       empty:
-        "В «Моих треках» пока нет музыки. Загрузи треки через Telegram-бота или привяжи owner_email в Supabase.",
+        "В «Моих треках» пока нет музыки. Загрузи треки через Telegram-бота или проверь owner_email в Supabase.",
     };
   }, [activeView]);
 
-  // Web Audio API используется только на ПК для плавного fade-out.
-  // На Android/мобильном экране играем напрямую через нативный <audio>.
-  const ensureDesktopAudioGraph = useCallback(() => {
-    if (IS_MOBILE_UA || isMobileViewport()) return;
-    const audio = audioRef.current;
-    if (!audio) return;
-
-    if (!audioCtxRef.current) {
-      const AudioContextClass =
-        window.AudioContext || window.webkitAudioContext;
-      if (!AudioContextClass) return;
-      const ctx = new AudioContextClass();
-      const source = ctx.createMediaElementSource(audio);
-      const gainNode = ctx.createGain();
-      gainNode.gain.value = 1;
-
-      source.connect(gainNode);
-      gainNode.connect(ctx.destination);
-
-      audioCtxRef.current = ctx;
-      sourceNodeRef.current = source;
-      gainNodeRef.current = gainNode;
-    }
-
-    if (audioCtxRef.current.state === "suspended") {
-      audioCtxRef.current.resume().catch(() => {});
-    }
-  }, []);
-
-  // Плавное затухание за 4 секунды до конца и синхронизация громкости с <audio>
-  const applyGainWithFade = useCallback(() => {
+  // Плавное затухание за 4 секунды до конца и громкость через нативный audio.volume
+  const applyNativeVolumeWithFade = useCallback(() => {
     const audio = audioRef.current;
     if (!audio) return;
 
@@ -550,30 +539,13 @@ export default function App() {
 
     const baseVolume = volumeRef.current;
     audio.muted = baseVolume === 0;
-
-    if (
-      IS_MOBILE_UA ||
-      isMobileViewport() ||
-      !gainNodeRef.current ||
-      !audioCtxRef.current
-    ) {
-      audio.volume = Math.max(0, Math.min(1, baseVolume * fadeFactor));
-      return;
-    }
-
-    audio.volume = baseVolume;
-    gainNodeRef.current.gain.setTargetAtTime(
-      fadeFactor,
-      audioCtxRef.current.currentTime,
-      0.04
-    );
+    audio.volume = Math.max(0, Math.min(1, baseVolume * fadeFactor));
   }, []);
 
   useEffect(() => {
-    applyGainWithFade();
-  }, [volume, applyGainWithFade]);
+    applyNativeVolumeWithFade();
+  }, [volume, applyNativeVolumeWithFade]);
 
-  // Переключение Mute / Unmute (100% громкость в один тап на телефоне)
   const handleToggleMute = useCallback(() => {
     const audio = audioRef.current;
     const shouldUnmute = isMobileViewport()
@@ -590,7 +562,7 @@ export default function App() {
     }
   }, []);
 
-  // Получение аудио с автоматическим тихим обновлением токена при 401
+  // Загрузка аудио с тихим обновлением токена при 401
   const loadAudioWithSilentRefresh = useCallback(
     async (fileId) => {
       const session = getSavedSession();
@@ -611,7 +583,7 @@ export default function App() {
         } catch {
           setNeedsDriveReauth(true);
           throw new Error(
-            "Нужно обновить доступ к Google Диску — нажми кнопку вверху списка."
+            "Нужно обновить доступ к Google Диску — нажми «Войти» вверху экрана."
           );
         }
       }
@@ -619,7 +591,7 @@ export default function App() {
     [accessToken, currentUserEmail]
   );
 
-  // Запуск конкретного трека без гонки play() / pause()
+  // Запуск конкретного трека через чистый нативный HTML5 <audio>
   const playTrack = useCallback(
     async (track) => {
       if (!track) return;
@@ -633,16 +605,15 @@ export default function App() {
       setDuration(0);
       setStatusMessage("");
 
-      // На мобильном экране при каждом запуске трека принудительно выставляем 100% звук
+      // На мобильном экране при каждом запуске ставим 100% громкость
       if (isMobileViewport()) {
         volumeRef.current = 1;
         setVolume(1);
       }
 
-      // 1. Синхронно внутри пользовательского клика вызываем ТОЛЬКО audio.load()
+      // 1. Синхронно внутри клика вызываем только audio.load()
       audio.muted = false;
       audio.volume = isMobileViewport() ? 1 : volumeRef.current;
-      ensureDesktopAudioGraph();
       audio.load();
 
       try {
@@ -658,30 +629,15 @@ export default function App() {
         }
         objectUrlRef.current = url;
 
-        // 2. Подставляем готовый blobUrl, гарантируем включённый звук и запускаем
         if (isMobileViewport()) {
           volumeRef.current = 1;
           setVolume(1);
         }
 
+        // 2. Подставляем blob: URL и запускаем звук
         audio.src = url;
         audio.muted = false;
         audio.volume = isMobileViewport() ? 1 : volumeRef.current;
-
-        if (
-          !IS_MOBILE_UA &&
-          !isMobileViewport() &&
-          gainNodeRef.current &&
-          audioCtxRef.current
-        ) {
-          gainNodeRef.current.gain.cancelScheduledValues(
-            audioCtxRef.current.currentTime
-          );
-          gainNodeRef.current.gain.setValueAtTime(
-            1,
-            audioCtxRef.current.currentTime
-          );
-        }
 
         const playPromise = audio.play();
         playPromiseRef.current = playPromise;
@@ -708,7 +664,7 @@ export default function App() {
         }
       }
     },
-    [ensureDesktopAudioGraph, loadAudioWithSilentRefresh]
+    [loadAudioWithSilentRefresh]
   );
 
   const handleSelectTrack = (track) => {
@@ -734,9 +690,13 @@ export default function App() {
       return;
     }
 
+    if (isMobileViewport() && volumeRef.current === 0) {
+      volumeRef.current = 1;
+      setVolume(1);
+    }
+
     audio.muted = volumeRef.current === 0;
     audio.volume = volumeRef.current;
-    ensureDesktopAudioGraph();
 
     if (audio.paused) {
       try {
@@ -768,7 +728,7 @@ export default function App() {
         setIsPlaying(false);
       }
     }
-  }, [currentTrack, ensureDesktopAudioGraph, playTrack]);
+  }, [currentTrack, playTrack]);
 
   const handleNext = useCallback(() => {
     const list = visibleTracks.length > 0 ? visibleTracks : tracks;
@@ -804,7 +764,7 @@ export default function App() {
     const audio = audioRef.current;
     if (audio && audio.currentTime > 3) {
       audio.currentTime = 0;
-      applyGainWithFade();
+      applyNativeVolumeWithFade();
       return;
     }
 
@@ -813,7 +773,7 @@ export default function App() {
     const curIdx = list.findIndex((t) => t.id === currentTrack?.id);
     const prevIdx = curIdx <= 0 ? list.length - 1 : curIdx - 1;
     playTrack(list[prevIdx]);
-  }, [visibleTracks, tracks, currentTrack, playTrack, applyGainWithFade]);
+  }, [visibleTracks, tracks, currentTrack, playTrack, applyNativeVolumeWithFade]);
 
   const handleSeek = useCallback(
     (time) => {
@@ -821,9 +781,9 @@ export default function App() {
       if (!audio || isTrackLoadingRef.current) return;
       audio.currentTime = time;
       setCurrentTime(time);
-      applyGainWithFade();
+      applyNativeVolumeWithFade();
     },
-    [applyGainWithFade]
+    [applyNativeVolumeWithFade]
   );
 
   // Лайк: добавляет трек (свой или друга) в «Любимое» текущего пользователя
@@ -879,7 +839,7 @@ export default function App() {
     );
   };
 
-  // Media Session API: экран блокировки Android и мультимедийные клавиши Windows 10
+  // Media Session API (экран блокировки Android и мультимедийные клавиши Windows 10)
   useEffect(() => {
     if (
       authStatus !== "allowed" ||
@@ -920,7 +880,7 @@ export default function App() {
       try {
         navigator.mediaSession.setActionHandler(action, fn);
       } catch {
-        // Некоторые действия могут не поддерживаться конкретным браузером
+        // Игнорируем неподдерживаемые действия
       }
     };
 
@@ -930,17 +890,6 @@ export default function App() {
     setHandler("nexttrack", () => handleNext());
     setHandler("seekto", (details) => {
       if (details.seekTime !== undefined) handleSeek(details.seekTime);
-    });
-    setHandler("seekbackward", (details) => {
-      const offset = details.seekOffset || 10;
-      const cur = audioRef.current?.currentTime || 0;
-      handleSeek(Math.max(0, cur - offset));
-    });
-    setHandler("seekforward", (details) => {
-      const offset = details.seekOffset || 10;
-      const cur = audioRef.current?.currentTime || 0;
-      const dur = audioRef.current?.duration || cur;
-      handleSeek(Math.min(dur, cur + offset));
     });
 
     return () => {
@@ -956,14 +905,12 @@ export default function App() {
     handleSeek,
   ]);
 
-  // Синхронизация статуса Play/Pause на экране блокировки Android
   useEffect(() => {
     if (authStatus === "allowed" && "mediaSession" in navigator) {
       navigator.mediaSession.playbackState = isPlaying ? "playing" : "paused";
     }
   }, [authStatus, isPlaying]);
 
-  // Синхронизация полосы прогресса на экране блокировки
   useEffect(() => {
     if (
       authStatus === "allowed" &&
@@ -991,7 +938,7 @@ export default function App() {
 
     const onTimeUpdate = () => {
       setCurrentTime(audio.currentTime);
-      applyGainWithFade();
+      applyNativeVolumeWithFade();
     };
     const onLoadedMetadata = () => {
       setDuration(audio.duration || 0);
@@ -1017,12 +964,13 @@ export default function App() {
       audio.removeEventListener("play", onPlay);
       audio.removeEventListener("pause", onPause);
     };
-  }, [authStatus, handleNext, applyGainWithFade]);
+  }, [authStatus, handleNext, applyNativeVolumeWithFade]);
 
-  if (authStatus !== "allowed") {
+  // Закрытый экран входа — если userEmail пустой/недействителен или доступ закрыт
+  if (authStatus !== "allowed" || !isValidEmail(currentUserEmail)) {
     return (
       <AuthScreen
-        status={authStatus}
+        status={authStatus === "allowed" ? "unauthenticated" : authStatus}
         userEmail={currentUserEmail}
         error={authError}
         isAuthenticating={isAuthenticating}
@@ -1033,10 +981,50 @@ export default function App() {
   }
 
   return (
-    <div className="h-full flex flex-col bg-[#0F0F0F] text-[#F5F5F5]">
+    <div className="fixed inset-0 flex flex-col bg-[#0F0F0F] text-[#F5F5F5] overflow-hidden">
       <audio ref={audioRef} preload="auto" playsInline />
 
-      {/* Рабочая область: 3 колонки на ПК, адаптивная колонка на Android */}
+      {/* Компактная мобильная шапка (< 768px): ☰ Меню + текущий раздел + Войти/Выйти */}
+      <header className="flex md:hidden items-center justify-between gap-2 px-3 py-2.5 bg-[#181818] border-b border-[#2A2A2A] shrink-0">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <button
+            type="button"
+            onClick={() => setIsMobileMenuOpen(true)}
+            aria-label="Открыть меню"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 bg-[#0F0F0F] border border-[#2A2A2A] text-xs font-medium text-[#FFFFFF] hover:bg-[#202020] shrink-0"
+          >
+            <Menu size={16} strokeWidth={1.75} />
+            <span>Меню</span>
+          </button>
+          <span className="text-sm font-medium text-[#F5F5F5] truncate">
+            {mobileHeaderTitle}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          {(!accessToken || needsDriveReauth) && (
+            <button
+              type="button"
+              onClick={handleReauthDrive}
+              disabled={isReauthingDrive}
+              className="flex items-center gap-1 px-2.5 py-1.5 bg-[#FFFFFF] text-[#0F0F0F] text-xs font-medium hover:bg-[#E0E0E0] disabled:opacity-50"
+            >
+              <LogIn size={13} strokeWidth={2} />
+              <span>{isReauthingDrive ? "..." : "Войти"}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="flex items-center gap-1 px-2.5 py-1.5 bg-[#0F0F0F] border border-[#2A2A2A] text-xs font-medium text-[#F5F5F5] hover:bg-[#202020] hover:text-[#FFFFFF]"
+          >
+            <LogOut size={13} strokeWidth={1.75} />
+            <span>Выйти</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Рабочая область: 3 колонки на ПК, список треков + выдвижное меню на Android */}
       <div className="flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden">
         <Sidebar
           activeView={activeView}
@@ -1045,9 +1033,15 @@ export default function App() {
           likedCount={likedTracks.length}
           friends={friends}
           currentUserName={currentUserName}
+          currentUserEmail={currentUserEmail}
+          needsDriveReauth={!accessToken || needsDriveReauth}
+          isReauthingDrive={isReauthingDrive}
+          onReauthDrive={handleReauthDrive}
           onRefresh={() => loadLibrary(currentUserEmail)}
           onLogout={handleLogout}
           isLoading={isLoading}
+          isMobileOpen={isMobileMenuOpen}
+          onCloseMobile={() => setIsMobileMenuOpen(false)}
         />
 
         <TrackList
