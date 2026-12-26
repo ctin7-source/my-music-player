@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "./lib/supabase";
 import {
-  clearSavedToken,
+  clearTokenOnly,
   fetchGoogleUserEmail,
-  getSavedToken,
+  getSavedSession,
   logoutGoogle,
+  refreshTokenSilently,
   requestGoogleToken,
+  saveUserSession,
 } from "./lib/googleDrive";
 import {
   getAudioObjectUrl,
@@ -20,6 +22,15 @@ import PlayerBar from "./components/PlayerBar";
 import LyricsView from "./components/LyricsView";
 
 const FADE_OUT_SECONDS = 4;
+const AUTH_CHECK_TIMEOUT_MS = 3000;
+
+// Минимальный валидный WAV-файл тишины для синхронного прогрева <audio> в момент клика на Android
+const SILENT_WAV_URI =
+  "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
+
+const IS_MOBILE =
+  typeof navigator !== "undefined" &&
+  /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
 
 function normalizeEmail(email) {
   return (email || "").trim().toLowerCase();
@@ -32,22 +43,44 @@ function getUserDisplayName(userRow) {
   return email ? email.split("@")[0] : "Друг";
 }
 
+function withTimeout(promise, ms, errorMessage = "TIMEOUT") {
+  return Promise.race([
+    promise,
+    new Promise((_, reject) =>
+      setTimeout(() => reject(new Error(errorMessage)), ms)
+    ),
+  ]);
+}
+
 export default function App() {
-  // Авторизация и проверка доступа
-  const [authStatus, setAuthStatus] = useState(() =>
-    getSavedToken() ? "checking" : "unauthenticated"
-  ); // "checking" | "unauthenticated" | "denied" | "allowed"
+  const initialSession = useMemo(() => getSavedSession(), []);
+
+  // Если user_email уже сохранён в localStorage — сразу открываем интерфейс без экрана ожидания
+  const [authStatus, setAuthStatus] = useState(() => {
+    if (initialSession.userEmail) return "allowed";
+    if (initialSession.isTokenValid) return "checking";
+    return "unauthenticated";
+  });
   const [authError, setAuthError] = useState("");
   const [isAuthenticating, setIsAuthenticating] = useState(false);
-  const [accessToken, setAccessToken] = useState(() => getSavedToken());
-  const [currentUserEmail, setCurrentUserEmail] = useState(null);
+  const [accessToken, setAccessToken] = useState(
+    () => initialSession.accessToken
+  );
+  const [currentUserEmail, setCurrentUserEmail] = useState(
+    () => initialSession.userEmail
+  );
+  const [savedUserName, setSavedUserName] = useState(
+    () => initialSession.userName
+  );
   const [allowedUsers, setAllowedUsers] = useState([]);
+  const [needsDriveReauth, setNeedsDriveReauth] = useState(false);
+  const [isReauthingDrive, setIsReauthingDrive] = useState(false);
 
   // Данные плеера
   const [rawTracks, setRawTracks] = useState([]);
   const [likedIds, setLikedIds] = useState(new Set());
   const [useUserLikesTable, setUseUserLikesTable] = useState(true);
-  const [activeView, setActiveView] = useState({ type: "my" }); // "my" | "liked" | "friend"
+  const [activeView, setActiveView] = useState({ type: "my" });
   const [currentTrackId, setCurrentTrackId] = useState(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -57,7 +90,7 @@ export default function App() {
     return Number.isFinite(saved) && saved >= 0 && saved <= 1 ? saved : 0.8;
   });
   const [shuffle, setShuffle] = useState(false);
-  const [repeatMode, setRepeatMode] = useState("all"); // "off" | "all" | "one"
+  const [repeatMode, setRepeatMode] = useState("all");
   const [isLyricsOpen, setIsLyricsOpen] = useState(false);
   const [cachedIds, setCachedIds] = useState(new Set());
   const [isLoading, setIsLoading] = useState(false);
@@ -65,130 +98,235 @@ export default function App() {
 
   // Аудио и Web Audio API ссылки
   const audioRef = useRef(null);
+  const playPromiseRef = useRef(null);
   const audioCtxRef = useRef(null);
   const gainNodeRef = useRef(null);
   const sourceNodeRef = useRef(null);
   const objectUrlRef = useRef(null);
   const volumeRef = useRef(volume);
+  const playRequestIdRef = useRef(0);
 
   useEffect(() => {
     volumeRef.current = volume;
     localStorage.setItem("player_volume", String(volume));
   }, [volume]);
 
-  // Загрузка списка треков, друзей и лайков (вызывается ТОЛЬКО после допуска)
+  // Загрузка библиотеки треков и лайков из Supabase
   const loadLibrary = useCallback(async (userEmail) => {
     const email = normalizeEmail(userEmail);
     if (!email) return;
 
     setIsLoading(true);
-    setStatusMessage("");
 
-    const [tracksRes, usersRes, likesRes] = await Promise.all([
-      supabase
-        .from("tracks")
-        .select("*")
-        .order("created_at", { ascending: false }),
-      supabase.from("allowed_users").select("*"),
-      supabase
-        .from("user_likes")
-        .select("track_id")
-        .eq("user_email", email),
-    ]);
+    try {
+      const [tracksRes, usersRes, likesRes] = await Promise.all([
+        supabase
+          .from("tracks")
+          .select("*")
+          .order("created_at", { ascending: false }),
+        supabase.from("allowed_users").select("*"),
+        supabase
+          .from("user_likes")
+          .select("track_id")
+          .eq("user_email", email),
+      ]);
 
-    if (usersRes.data) {
-      setAllowedUsers(usersRes.data);
-    }
+      if (usersRes.data) {
+        setAllowedUsers(usersRes.data);
+        const me = usersRes.data.find(
+          (u) => normalizeEmail(u.email) === email
+        );
+        if (me) {
+          const displayName = getUserDisplayName(me);
+          setSavedUserName(displayName);
+          saveUserSession({ email, name: displayName });
+        }
+      }
 
-    if (tracksRes.error) {
-      setStatusMessage("Ошибка загрузки базы Supabase: " + tracksRes.error.message);
-      setIsLoading(false);
-      return;
-    }
+      if (tracksRes.error) {
+        setStatusMessage(
+          "Ошибка загрузки базы Supabase: " + tracksRes.error.message
+        );
+        setIsLoading(false);
+        return;
+      }
 
-    const loadedTracks = tracksRes.data || [];
-    setRawTracks(loadedTracks);
+      const loadedTracks = tracksRes.data || [];
+      setRawTracks(loadedTracks);
 
-    if (!likesRes.error && Array.isArray(likesRes.data)) {
-      setUseUserLikesTable(true);
-      setLikedIds(new Set(likesRes.data.map((row) => row.track_id)));
-    } else {
-      // Запасной режим, если таблица user_likes ещё не создана в Supabase
-      setUseUserLikesTable(false);
-      setLikedIds(
-        new Set(loadedTracks.filter((t) => t.is_liked).map((t) => t.id))
+      if (!likesRes.error && Array.isArray(likesRes.data)) {
+        setUseUserLikesTable(true);
+        setLikedIds(new Set(likesRes.data.map((row) => row.track_id)));
+      } else {
+        setUseUserLikesTable(false);
+        setLikedIds(
+          new Set(loadedTracks.filter((t) => t.is_liked).map((t) => t.id))
+        );
+      }
+
+      const cached = await getCachedAudioIds(
+        loadedTracks.map((t) => t.drive_audio_id)
       );
+      setCachedIds(cached);
+    } catch (err) {
+      setStatusMessage("Ошибка сети при обновлении списка: " + err.message);
+    } finally {
+      setIsLoading(false);
     }
-
-    const cached = await getCachedAudioIds(
-      loadedTracks.map((t) => t.drive_audio_id)
-    );
-    setCachedIds(cached);
-    setIsLoading(false);
   }, []);
 
-  // Проверка токена Google -> получение email -> проверка в allowed_users
+  // Проверка email в allowed_users с жёстким таймаутом 3 секунды
+  const checkAllowedUser = useCallback(async (email) => {
+    const normalized = normalizeEmail(email);
+    const { data, error } = await withTimeout(
+      supabase.from("allowed_users").select("*"),
+      AUTH_CHECK_TIMEOUT_MS,
+      "AUTH_TIMEOUT"
+    );
+
+    if (error) {
+      throw new Error("Ошибка проверки доступа в Supabase: " + error.message);
+    }
+
+    const list = data || [];
+    const matched = list.find((u) => normalizeEmail(u.email) === normalized);
+    return { list, matched };
+  }, []);
+
+  // Полная проверка нового входа через токен Google
   const verifySessionWithToken = useCallback(
     async (token) => {
       setAuthStatus("checking");
       setAuthError("");
 
       try {
-        const email = await fetchGoogleUserEmail(token);
+        const { email, displayName } = await fetchGoogleUserEmail(
+          token,
+          AUTH_CHECK_TIMEOUT_MS
+        );
         setCurrentUserEmail(email);
 
-        const { data: users, error } = await supabase
-          .from("allowed_users")
-          .select("*");
+        const { list, matched } = await checkAllowedUser(email);
 
-        if (error) {
-          throw new Error("Ошибка проверки доступа в Supabase: " + error.message);
-        }
-
-        const list = users || [];
-        const matchedUser = list.find(
-          (u) => normalizeEmail(u.email) === email
-        );
-
-        if (!matchedUser) {
+        if (!matched) {
           setAllowedUsers([]);
           setAuthStatus("denied");
           return;
         }
 
+        const resolvedName = getUserDisplayName(matched) || displayName;
+        saveUserSession({ email, name: resolvedName });
+        setSavedUserName(resolvedName);
         setAllowedUsers(list);
+        setNeedsDriveReauth(false);
         setAuthStatus("allowed");
         await loadLibrary(email);
       } catch (err) {
         if (err.message === "AUTH_EXPIRED") {
-          clearSavedToken();
+          clearTokenOnly();
           setAccessToken(null);
-          setCurrentUserEmail(null);
           setAuthStatus("unauthenticated");
           return;
         }
-        setAuthError(err.message);
+        setAuthError(
+          err.message === "AUTH_TIMEOUT"
+            ? "Превышено время проверки доступа (3 сек). Проверь интернет и попробуй снова."
+            : err.message
+        );
         setAuthStatus("unauthenticated");
       }
     },
-    [loadLibrary]
+    [checkAllowedUser, loadLibrary]
   );
 
-  // Автопроверка сохранённого токена при открытии страницы
+  // Старт приложения: мгновенный вход для сохранённого user_email + фоновая проверка
   useEffect(() => {
-    const saved = getSavedToken();
-    if (saved) {
-      verifySessionWithToken(saved);
+    let active = true;
+    const session = getSavedSession();
+
+    if (session.userEmail) {
+      // Сразу грузим библиотеку, не блокируя интерфейс экраном «Проверка доступа...»
+      loadLibrary(session.userEmail);
+
+      // Фоновая проверка допуска с таймаутом 3 сек
+      checkAllowedUser(session.userEmail)
+        .then(({ list, matched }) => {
+          if (!active) return;
+          if (!matched) {
+            setAuthStatus("denied");
+            return;
+          }
+          const resolvedName = getUserDisplayName(matched);
+          setAllowedUsers(list);
+          setSavedUserName(resolvedName);
+          saveUserSession({ email: session.userEmail, name: resolvedName });
+        })
+        .catch(() => {
+          // При офлайне или таймауте > 3 сек оставляем пользователя в плеере (кэш работает)
+        });
+
+      // Если Google-токен истёк — тихо обновляем его в фоне
+      if (!session.isTokenValid) {
+        refreshTokenSilently(session.userEmail)
+          .then((newToken) => {
+            if (!active) return;
+            setAccessToken(newToken);
+            setNeedsDriveReauth(false);
+          })
+          .catch(() => {
+            if (!active) return;
+            setNeedsDriveReauth(true);
+          });
+      }
+      return () => {
+        active = false;
+      };
+    }
+
+    if (session.isTokenValid && session.accessToken) {
+      verifySessionWithToken(session.accessToken);
     } else {
       setAuthStatus("unauthenticated");
     }
-  }, [verifySessionWithToken]);
+
+    return () => {
+      active = false;
+    };
+  }, [checkAllowedUser, loadLibrary, verifySessionWithToken]);
+
+  // Заблаговременное тихое обновление токена за 2 минуты до истечения (раз в час)
+  useEffect(() => {
+    if (authStatus !== "allowed" || !currentUserEmail) return;
+    const session = getSavedSession();
+    if (!session.isTokenValid || !session.expiresAt) return;
+
+    const refreshDelay = Math.max(
+      10_000,
+      session.expiresAt - Date.now() - 120_000
+    );
+
+    const timer = setTimeout(() => {
+      refreshTokenSilently(currentUserEmail)
+        .then((newToken) => {
+          setAccessToken(newToken);
+          setNeedsDriveReauth(false);
+        })
+        .catch(() => {
+          setNeedsDriveReauth(true);
+        });
+    }, refreshDelay);
+
+    return () => clearTimeout(timer);
+  }, [authStatus, accessToken, currentUserEmail]);
 
   const handleLogin = async () => {
     setIsAuthenticating(true);
     setAuthError("");
     try {
-      const token = await requestGoogleToken("select_account");
+      const token = await requestGoogleToken({
+        prompt: "select_account",
+        timeoutMs: 60_000,
+      });
       setAccessToken(token);
       await verifySessionWithToken(token);
     } catch (err) {
@@ -196,6 +334,34 @@ export default function App() {
       setAuthStatus("unauthenticated");
     } finally {
       setIsAuthenticating(false);
+    }
+  };
+
+  // Ручное обновление токена по кнопке в плашке (без сброса интерфейса)
+  const handleReauthDrive = async () => {
+    setIsReauthingDrive(true);
+    setStatusMessage("");
+    try {
+      let token;
+      try {
+        token = await requestGoogleToken({
+          prompt: "",
+          hint: currentUserEmail || "",
+          timeoutMs: 15_000,
+        });
+      } catch {
+        token = await requestGoogleToken({
+          prompt: "select_account",
+          hint: currentUserEmail || "",
+          timeoutMs: 60_000,
+        });
+      }
+      setAccessToken(token);
+      setNeedsDriveReauth(false);
+    } catch (err) {
+      setStatusMessage("Не удалось обновить доступ к Диску: " + err.message);
+    } finally {
+      setIsReauthingDrive(false);
     }
   };
 
@@ -213,6 +379,7 @@ export default function App() {
     logoutGoogle(accessToken);
     setAccessToken(null);
     setCurrentUserEmail(null);
+    setSavedUserName("");
     setAllowedUsers([]);
     setRawTracks([]);
     setLikedIds(new Set());
@@ -221,6 +388,7 @@ export default function App() {
     setCurrentTime(0);
     setDuration(0);
     setIsLyricsOpen(false);
+    setNeedsDriveReauth(false);
     setActiveView({ type: "my" });
     setStatusMessage("");
     setAuthError("");
@@ -244,8 +412,9 @@ export default function App() {
     const me = allowedUsers.find(
       (u) => normalizeEmail(u.email) === currentUserEmail
     );
-    return me ? getUserDisplayName(me) : "";
-  }, [allowedUsers, currentUserEmail]);
+    if (me) return getUserDisplayName(me);
+    return savedUserName;
+  }, [allowedUsers, currentUserEmail, savedUserName]);
 
   const myTracks = useMemo(() => {
     if (!currentUserEmail) return [];
@@ -310,18 +479,21 @@ export default function App() {
     };
   }, [activeView]);
 
-  // Инициализация Web Audio API
-  const ensureAudioGraph = useCallback(() => {
+  // Web Audio API используется только на ПК для плавного fade-out.
+  // На Android/iOS играем напрямую через нативный <audio>, чтобы AudioContext не глушил звук.
+  const ensureDesktopAudioGraph = useCallback(() => {
+    if (IS_MOBILE) return;
     const audio = audioRef.current;
     if (!audio) return;
 
     if (!audioCtxRef.current) {
       const AudioContextClass =
         window.AudioContext || window.webkitAudioContext;
+      if (!AudioContextClass) return;
       const ctx = new AudioContextClass();
       const source = ctx.createMediaElementSource(audio);
       const gainNode = ctx.createGain();
-      gainNode.gain.value = volumeRef.current;
+      gainNode.gain.value = 1;
 
       source.connect(gainNode);
       gainNode.connect(ctx.destination);
@@ -332,16 +504,14 @@ export default function App() {
     }
 
     if (audioCtxRef.current.state === "suspended") {
-      audioCtxRef.current.resume();
+      audioCtxRef.current.resume().catch(() => {});
     }
   }, []);
 
-  // Плавное затухание за 4 секунды до конца через GainNode
+  // Плавное затухание за 4 секунды до конца и синхронизация громкости с <audio>
   const applyGainWithFade = useCallback(() => {
     const audio = audioRef.current;
-    const gainNode = gainNodeRef.current;
-    const ctx = audioCtxRef.current;
-    if (!audio || !gainNode || !ctx) return;
+    if (!audio) return;
 
     const dur = audio.duration;
     const cur = audio.currentTime;
@@ -354,13 +524,61 @@ export default function App() {
       }
     }
 
-    const targetGain = volumeRef.current * fadeFactor;
-    gainNode.gain.setTargetAtTime(targetGain, ctx.currentTime, 0.04);
+    if (IS_MOBILE || !gainNodeRef.current || !audioCtxRef.current) {
+      audio.volume = Math.max(0, Math.min(1, volumeRef.current * fadeFactor));
+      return;
+    }
+
+    // На ПК: громкость держит audio.volume, а плавное затухание делает GainNode
+    audio.volume = volumeRef.current;
+    gainNodeRef.current.gain.setTargetAtTime(
+      fadeFactor,
+      audioCtxRef.current.currentTime,
+      0.04
+    );
   }, []);
 
   useEffect(() => {
     applyGainWithFade();
   }, [volume, applyGainWithFade]);
+
+  // Синхронный прогрев <audio> внутри пользовательского клика (разблокирует звук на Android Chrome)
+  const primeAudioForMobile = useCallback(() => {
+    const audio = audioRef.current;
+    if (audio) {
+      audio.load();
+    }
+  }, [ensureDesktopAudioGraph]);
+
+  // Получение аудио с автоматическим тихим обновлением токена при 401
+  const loadAudioWithSilentRefresh = useCallback(
+    async (fileId) => {
+      const session = getSavedSession();
+      let token = accessToken || session.accessToken;
+
+      try {
+        return await getAudioObjectUrl(fileId, token);
+      } catch (err) {
+        if (err.message !== "AUTH_REQUIRED" && err.message !== "AUTH_EXPIRED") {
+          throw err;
+        }
+
+        // Пытаемся тихо обновить токен в фоне
+        try {
+          const freshToken = await refreshTokenSilently(currentUserEmail);
+          setAccessToken(freshToken);
+          setNeedsDriveReauth(false);
+          return await getAudioObjectUrl(fileId, freshToken);
+        } catch {
+          setNeedsDriveReauth(true);
+          throw new Error(
+            "Нужно обновить доступ к Google Диску — нажми кнопку вверху списка."
+          );
+        }
+      }
+    },
+    [accessToken, currentUserEmail]
+  );
 
   // Запуск конкретного трека
   const playTrack = useCallback(
@@ -369,26 +587,21 @@ export default function App() {
       const audio = audioRef.current;
       if (!audio) return;
 
-      ensureAudioGraph();
+      const requestId = ++playRequestIdRef.current;
+
+      // 1. Синхронно прогреваем <audio> прямо в обработчике клика (до первого await!)
+      primeAudioForMobile();
+
       setCurrentTrackId(track.id);
       setStatusMessage("");
 
       try {
-        let token = accessToken || getSavedToken();
-        let url;
-        try {
-          url = await getAudioObjectUrl(track.drive_audio_id, token);
-        } catch (err) {
-          if (
-            err.message === "AUTH_REQUIRED" ||
-            err.message === "AUTH_EXPIRED"
-          ) {
-            token = await requestGoogleToken("");
-            setAccessToken(token);
-            url = await getAudioObjectUrl(track.drive_audio_id, token);
-          } else {
-            throw err;
-          }
+        const url = await loadAudioWithSilentRefresh(track.drive_audio_id);
+
+        // Если пользователь успел кликнуть другой трек, пока этот скачивался
+        if (requestId !== playRequestIdRef.current) {
+          URL.revokeObjectURL(url);
+          return;
         }
 
         if (objectUrlRef.current) {
@@ -397,14 +610,30 @@ export default function App() {
         objectUrlRef.current = url;
 
         audio.src = url;
+        audio.muted = false;
+        audio.volume = volumeRef.current;
+        const playPromise = audio.play();
+        playPromiseRef.current = playPromise;
+        if (playPromise !== undefined) {
+          try {
+            await playPromise;
+          } catch (playErr) {
+            if (playErr?.name !== 'AbortError') {
+              throw playErr;
+            }
+          }
+        }
+        audio.load();
         audio.currentTime = 0;
+        audio.muted = false;
+        audio.volume = volumeRef.current;
 
-        if (gainNodeRef.current && audioCtxRef.current) {
+        if (!IS_MOBILE && gainNodeRef.current && audioCtxRef.current) {
           gainNodeRef.current.gain.cancelScheduledValues(
             audioCtxRef.current.currentTime
           );
           gainNodeRef.current.gain.setValueAtTime(
-            volumeRef.current,
+            1,
             audioCtxRef.current.currentTime
           );
         }
@@ -413,15 +642,16 @@ export default function App() {
         setIsPlaying(true);
         setCachedIds((prev) => new Set(prev).add(track.drive_audio_id));
       } catch (err) {
+        if (requestId !== playRequestIdRef.current) return;
         setIsPlaying(false);
         setStatusMessage("Ошибка воспроизведения: " + err.message);
       }
     },
-    [accessToken, ensureAudioGraph]
+    [primeAudioForMobile, loadAudioWithSilentRefresh]
   );
 
   const handleSelectTrack = (track) => {
-    if (currentTrack?.id === track.id) {
+    if (currentTrack?.id === track.id && objectUrlRef.current) {
       setIsLyricsOpen(true);
       return;
     }
@@ -432,15 +662,27 @@ export default function App() {
     const audio = audioRef.current;
     if (!audio || !currentTrack) return;
 
-    ensureAudioGraph();
+    if (!objectUrlRef.current || audio.src === SILENT_WAV_URI) {
+      playTrack(currentTrack);
+      return;
+    }
+
+    audio.muted = false;
+    audio.volume = volumeRef.current;
+    ensureDesktopAudioGraph();
+
     if (audio.paused) {
-      await audio.play();
-      setIsPlaying(true);
+      try {
+        await audio.play();
+        setIsPlaying(true);
+      } catch (err) {
+        setStatusMessage("Ошибка воспроизведения: " + err.message);
+      }
     } else {
       audio.pause();
       setIsPlaying(false);
     }
-  }, [currentTrack, ensureAudioGraph]);
+  }, [currentTrack, ensureDesktopAudioGraph, playTrack]);
 
   const handleNext = useCallback(() => {
     const list = visibleTracks.length > 0 ? visibleTracks : tracks;
@@ -551,7 +793,7 @@ export default function App() {
     );
   };
 
-  // Media Session API (клавиши Windows 10 и экран блокировки Android)
+  // Media Session API: экран блокировки Android и мультимедийные клавиши Windows 10
   useEffect(() => {
     if (
       authStatus !== "allowed" ||
@@ -570,7 +812,10 @@ export default function App() {
           accessToken
         );
         if (active && coverUrl) {
-          artwork = [{ src: coverUrl, sizes: "512x512", type: "image/jpeg" }];
+          artwork = [
+            { src: coverUrl, sizes: "192x192", type: "image/jpeg" },
+            { src: coverUrl, sizes: "512x512", type: "image/jpeg" },
+          ];
         }
       }
       if (!active) return;
@@ -585,12 +830,31 @@ export default function App() {
 
     updateMetadata();
 
-    navigator.mediaSession.setActionHandler("play", () => handleTogglePlay());
-    navigator.mediaSession.setActionHandler("pause", () => handleTogglePlay());
-    navigator.mediaSession.setActionHandler("previoustrack", () => handlePrev());
-    navigator.mediaSession.setActionHandler("nexttrack", () => handleNext());
-    navigator.mediaSession.setActionHandler("seekto", (details) => {
+    const setHandler = (action, fn) => {
+      try {
+        navigator.mediaSession.setActionHandler(action, fn);
+      } catch {
+        // Некоторые действия могут не поддерживаться конкретным браузером
+      }
+    };
+
+    setHandler("play", () => handleTogglePlay());
+    setHandler("pause", () => handleTogglePlay());
+    setHandler("previoustrack", () => handlePrev());
+    setHandler("nexttrack", () => handleNext());
+    setHandler("seekto", (details) => {
       if (details.seekTime !== undefined) handleSeek(details.seekTime);
+    });
+    setHandler("seekbackward", (details) => {
+      const offset = details.seekOffset || 10;
+      const cur = audioRef.current?.currentTime || 0;
+      handleSeek(Math.max(0, cur - offset));
+    });
+    setHandler("seekforward", (details) => {
+      const offset = details.seekOffset || 10;
+      const cur = audioRef.current?.currentTime || 0;
+      const dur = audioRef.current?.duration || cur;
+      handleSeek(Math.min(dur, cur + offset));
     });
 
     return () => {
@@ -606,21 +870,30 @@ export default function App() {
     handleSeek,
   ]);
 
+  // Синхронизация статуса Play/Pause на экране блокировки Android
+  useEffect(() => {
+    if (authStatus === "allowed" && "mediaSession" in navigator) {
+      navigator.mediaSession.playbackState = isPlaying ? "playing" : "paused";
+    }
+  }, [authStatus, isPlaying]);
+
+  // Синхронизация полосы прогресса на экране блокировки
   useEffect(() => {
     if (
       authStatus === "allowed" &&
       "mediaSession" in navigator &&
       "setPositionState" in navigator.mediaSession &&
+      Number.isFinite(duration) &&
       duration > 0
     ) {
       try {
         navigator.mediaSession.setPositionState({
           duration,
           playbackRate: 1,
-          position: Math.min(currentTime, duration),
+          position: Math.max(0, Math.min(currentTime, duration)),
         });
       } catch {
-        // Игнорируем временные расхождения при переключении трека
+        // Игнорируем расхождения при смене трека
       }
     }
   }, [authStatus, currentTime, duration]);
@@ -631,13 +904,26 @@ export default function App() {
     if (!audio) return;
 
     const onTimeUpdate = () => {
+      if (audio.src === SILENT_WAV_URI) return;
       setCurrentTime(audio.currentTime);
       applyGainWithFade();
     };
-    const onLoadedMetadata = () => setDuration(audio.duration || 0);
-    const onEnded = () => handleNext();
-    const onPlay = () => setIsPlaying(true);
-    const onPause = () => setIsPlaying(false);
+    const onLoadedMetadata = () => {
+      if (audio.src === SILENT_WAV_URI) return;
+      setDuration(audio.duration || 0);
+    };
+    const onEnded = () => {
+      if (audio.src === SILENT_WAV_URI) return;
+      handleNext();
+    };
+    const onPlay = () => {
+      if (audio.src === SILENT_WAV_URI) return;
+      setIsPlaying(true);
+    };
+    const onPause = () => {
+      if (audio.src === SILENT_WAV_URI) return;
+      setIsPlaying(false);
+    };
 
     audio.addEventListener("timeupdate", onTimeUpdate);
     audio.addEventListener("loadedmetadata", onLoadedMetadata);
@@ -654,7 +940,6 @@ export default function App() {
     };
   }, [authStatus, handleNext, applyGainWithFade]);
 
-  // Закрытый экран входа / отказа — плеер не рендерится до прохождения проверки
   if (authStatus !== "allowed") {
     return (
       <AuthScreen
@@ -670,7 +955,7 @@ export default function App() {
 
   return (
     <div className="h-full flex flex-col bg-[#0F0F0F] text-[#F5F5F5]">
-      <audio ref={audioRef} preload="auto" />
+      <audio ref={audioRef} preload="auto" playsInline />
 
       {/* Рабочая область: 3 колонки на ПК, адаптивная колонка на Android */}
       <div className="flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden">
@@ -694,6 +979,9 @@ export default function App() {
           accessToken={accessToken}
           sectionTitle={sectionMeta.title}
           emptyMessage={sectionMeta.empty}
+          needsDriveReauth={needsDriveReauth}
+          isReauthingDrive={isReauthingDrive}
+          onReauthDrive={handleReauthDrive}
           onSelectTrack={handleSelectTrack}
           onToggleLike={handleToggleLike}
           statusMessage={statusMessage}

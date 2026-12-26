@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Heart, Music, HardDriveDownload } from "lucide-react";
+import { Heart, Music, HardDriveDownload, RefreshCw } from "lucide-react";
 import { getCoverObjectUrl } from "../lib/mediaCache";
 
 function TrackRow({
@@ -106,12 +106,38 @@ export default function TrackList({
   accessToken,
   sectionTitle,
   emptyMessage,
+  needsDriveReauth,
+  isReauthingDrive,
+  onReauthDrive,
   onSelectTrack,
   onToggleLike,
   statusMessage,
 }) {
   return (
     <main className="flex-1 flex flex-col min-w-0 bg-[#0F0F0F] overflow-hidden">
+      {/* Аккуратная плашка обновления токена (вместо сброса на экран входа) */}
+      {needsDriveReauth && (
+        <div className="flex items-center justify-between gap-3 px-4 py-2.5 bg-[#181818] border-b border-[#2A2A2A] text-xs">
+          <span className="text-[#8A8A8A] truncate">
+            Токен Google Диска истёк. Кэшированные треки доступны офлайн.
+          </span>
+          <button
+            type="button"
+            onClick={onReauthDrive}
+            disabled={isReauthingDrive}
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-[#0F0F0F] border border-[#2A2A2A] text-[#FFFFFF] hover:bg-[#202020] disabled:opacity-50 shrink-0 transition-colors"
+          >
+            <RefreshCw
+              size={12}
+              className={isReauthingDrive ? "animate-spin" : ""}
+            />
+            <span>
+              {isReauthingDrive ? "Обновление..." : "Обновить доступ к Диску"}
+            </span>
+          </button>
+        </div>
+      )}
+
       {/* Компактный заголовок текущего раздела (например, имя выбранного друга) */}
       {sectionTitle && (
         <div className="flex items-center justify-between px-4 py-2.5 bg-[#181818] border-b border-[#2A2A2A]">

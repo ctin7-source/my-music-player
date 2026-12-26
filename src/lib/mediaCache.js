@@ -1,4 +1,4 @@
-import { fetchDriveFileBlob } from "./googleDrive";
+import { detectAudioMimeType, fetchDriveFileBuffer } from "./googleDrive";
 
 const AUDIO_CACHE = "music-player-audio-v1";
 const COVER_CACHE = "music-player-covers-v1";
@@ -32,13 +32,23 @@ export async function getCachedAudioIds(fileIds) {
   return result;
 }
 
+/**
+ * Возвращает blob: URL с гарантированно правильным аудио MIME-типом.
+ * Сначала ищет в Cache API (играет офлайн даже без токена Google).
+ */
 export async function getAudioObjectUrl(fileId, accessToken) {
   const key = audioKey(fileId);
+
   if ("caches" in window) {
     const cache = await caches.open(AUDIO_CACHE);
     const cached = await cache.match(key);
     if (cached) {
-      const blob = await cached.blob();
+      const buffer = await cached.arrayBuffer();
+      const mimeType = detectAudioMimeType(
+        buffer,
+        cached.headers.get("Content-Type") || ""
+      );
+      const blob = new Blob([buffer], { type: mimeType });
       return URL.createObjectURL(blob);
     }
 
@@ -46,16 +56,29 @@ export async function getAudioObjectUrl(fileId, accessToken) {
       throw new Error("AUTH_REQUIRED");
     }
 
-    const blob = await fetchDriveFileBlob(fileId, accessToken);
-    const response = new Response(blob, {
-      headers: { "Content-Type": blob.type || "audio/mp4" },
-    });
-    await cache.put(key, response);
+    const { buffer, contentType } = await fetchDriveFileBuffer(
+      fileId,
+      accessToken
+    );
+    const mimeType = detectAudioMimeType(buffer, contentType);
+    const blob = new Blob([buffer], { type: mimeType });
+
+    await cache.put(
+      key,
+      new Response(blob, {
+        headers: { "Content-Type": mimeType },
+      })
+    );
     return URL.createObjectURL(blob);
   }
 
   if (!accessToken) throw new Error("AUTH_REQUIRED");
-  const blob = await fetchDriveFileBlob(fileId, accessToken);
+  const { buffer, contentType } = await fetchDriveFileBuffer(
+    fileId,
+    accessToken
+  );
+  const mimeType = detectAudioMimeType(buffer, contentType);
+  const blob = new Blob([buffer], { type: mimeType });
   return URL.createObjectURL(blob);
 }
 
@@ -70,7 +93,10 @@ export async function getCoverObjectUrl(fileId, accessToken) {
     const cache = await caches.open(COVER_CACHE);
     const cached = await cache.match(key);
     if (cached) {
-      const blob = await cached.blob();
+      const buffer = await cached.arrayBuffer();
+      const mimeType =
+        cached.headers.get("Content-Type") || "image/jpeg";
+      const blob = new Blob([buffer], { type: mimeType });
       const url = URL.createObjectURL(blob);
       coverMemoryUrls.set(fileId, url);
       return url;
@@ -79,11 +105,19 @@ export async function getCoverObjectUrl(fileId, accessToken) {
     if (!accessToken) return null;
 
     try {
-      const blob = await fetchDriveFileBlob(fileId, accessToken);
+      const { buffer, contentType } = await fetchDriveFileBuffer(
+        fileId,
+        accessToken
+      );
+      const mimeType = contentType.startsWith("image/")
+        ? contentType.split(";")[0].trim()
+        : "image/jpeg";
+      const blob = new Blob([buffer], { type: mimeType });
+
       await cache.put(
         key,
         new Response(blob, {
-          headers: { "Content-Type": blob.type || "image/jpeg" },
+          headers: { "Content-Type": mimeType },
         })
       );
       const url = URL.createObjectURL(blob);
