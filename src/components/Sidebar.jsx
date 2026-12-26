@@ -40,12 +40,12 @@ function SidebarContent({
   return (
     <div className="flex flex-col justify-between h-full bg-[#181818] text-[#F5F5F5]">
       <div className="flex flex-col min-h-0 flex-1">
-        {/* Шапка выдвижного меню (только на мобильном) */}
+        {/* Шапка выдвижной шторки (только на мобильном) */}
         {isMobileDrawer && (
           <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-[#2A2A2A] bg-[#0F0F0F] shrink-0">
             <div className="min-w-0">
               <div className="text-sm font-semibold text-[#FFFFFF] truncate">
-                {currentUserName || "Меню"}
+                {currentUserName || "Профиль"}
               </div>
               {currentUserEmail && (
                 <div className="text-[11px] text-[#8A8A8A] truncate">
@@ -64,7 +64,7 @@ function SidebarContent({
           </div>
         )}
 
-        {/* Верхняя часть: вкладки «Мои треки» и «Любимое» */}
+        {/* Вкладки: Мои треки и Любимое */}
         <nav className="flex flex-col shrink-0">
           <button
             type="button"
@@ -103,14 +103,16 @@ function SidebarContent({
           </button>
         </nav>
 
-        {/* Пространство для прижатия блока «Друзья» к низу на ПК */}
         <div className="flex-1 min-h-0" />
 
-        {/* Блок «Друзья» над кнопкой «Обновить список» */}
+        {/* Компактный блок «Друзья» над кнопкой «Обновить список» */}
         <div className="border-t border-[#2A2A2A] flex flex-col max-h-60 shrink-0">
-          <div className="flex items-center gap-2 px-4 py-2.5 text-[11px] uppercase tracking-wider text-[#8A8A8A] border-b border-[#2A2A2A]">
-            <Users size={13} strokeWidth={1.75} />
-            <span>Друзья</span>
+          <div className="flex items-center justify-between gap-2 px-4 py-2.5 text-[11px] uppercase tracking-wider text-[#8A8A8A] border-b border-[#2A2A2A]">
+            <span className="flex items-center gap-2">
+              <Users size={13} strokeWidth={1.75} />
+              <span>Друзья</span>
+            </span>
+            <span className="tabular-nums">{friends.length}</span>
           </div>
 
           <div className="overflow-y-auto">
@@ -216,7 +218,7 @@ export default function Sidebar(props) {
         <SidebarContent {...props} isMobileDrawer={false} />
       </aside>
 
-      {/* Выдвижное боковое меню на телефоне (< 768px) */}
+      {/* Выдвижная боковая шторка на телефоне (< 768px) */}
       {isMobileOpen && (
         <div className="fixed inset-0 z-40 flex md:hidden">
           <aside className="w-72 max-w-[85vw] h-full border-r border-[#2A2A2A] bg-[#181818] shrink-0">

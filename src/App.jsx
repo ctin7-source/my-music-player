@@ -1,5 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Menu, LogOut, LogIn } from "lucide-react";
+import {
+  Menu,
+  LogOut,
+  LogIn,
+  Users,
+  User,
+  Music,
+  Heart,
+  X,
+} from "lucide-react";
 import { supabase } from "./lib/supabase";
 import {
   clearTokenOnly,
@@ -59,13 +68,11 @@ export default function App() {
     const s = getSavedSession();
     const validEmail = isValidEmail(s.userEmail) ? s.userEmail : null;
     if (!validEmail && s.userEmail) {
-      // Очищаем повреждённое значение в localStorage
       logoutGoogle(null);
     }
     return { ...s, userEmail: validEmail };
   }, []);
 
-  // Если user_email пустой или недействителен — сразу показываем экран входа <AuthScreen />
   const [authStatus, setAuthStatus] = useState(() =>
     initialSession.userEmail ? "allowed" : "unauthenticated"
   );
@@ -86,8 +93,9 @@ export default function App() {
   );
   const [isReauthingDrive, setIsReauthingDrive] = useState(false);
 
-  // Мобильное выдвижное меню
+  // Мобильная навигация: шторка меню и выпадающий список друзей
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [isMobileFriendsOpen, setIsMobileFriendsOpen] = useState(false);
 
   // Данные плеера
   const [rawTracks, setRawTracks] = useState([]);
@@ -128,7 +136,6 @@ export default function App() {
     }
   }, [volume]);
 
-  // При входе в плеер на телефоне принудительно выставляем audio.muted = false и audio.volume = 1
   useEffect(() => {
     if (authStatus !== "allowed") return;
     const audio = audioRef.current;
@@ -287,10 +294,8 @@ export default function App() {
       };
     }
 
-    // 1. Сразу грузим список треков, не блокируя интерфейс
     loadLibrary(session.userEmail);
 
-    // 2. В фоне проверяем, что email всё ещё в allowed_users (таймаут 3 сек)
     checkAllowedUser(session.userEmail)
       .then(({ list, matched }) => {
         if (!active) return;
@@ -305,10 +310,9 @@ export default function App() {
         saveUserSession({ email: session.userEmail, name: resolvedName });
       })
       .catch(() => {
-        // Офлайн или таймаут: оставляем в плеере, чтобы кэшированные треки играли
+        // Офлайн или таймаут: оставляем в плеере для работы локального кэша
       });
 
-    // 3. Если токен Диска истёк — пробуем тихо обновить его в фоне
     if (!session.isTokenValid) {
       refreshTokenSilently(session.userEmail)
         .then((newToken) => {
@@ -327,7 +331,7 @@ export default function App() {
     };
   }, [checkAllowedUser, loadLibrary]);
 
-  // Заблаговременное тихое обновление токена за 2 минуты до истечения (раз в час)
+  // Тихое фоновое обновление токена за 2 минуты до истечения
   useEffect(() => {
     if (authStatus !== "allowed" || !currentUserEmail) return;
     const session = getSavedSession();
@@ -402,6 +406,7 @@ export default function App() {
     isTrackLoadingRef.current = false;
     playPromiseRef.current = null;
     setIsMobileMenuOpen(false);
+    setIsMobileFriendsOpen(false);
 
     if (audioRef.current) {
       audioRef.current.removeAttribute("src");
@@ -431,7 +436,6 @@ export default function App() {
     setAuthStatus("unauthenticated");
   };
 
-  // Треки с учётом персонального флага is_liked
   const tracks = useMemo(() => {
     return rawTracks.map((t) => ({
       ...t,
@@ -494,12 +498,6 @@ export default function App() {
     return myTracks;
   }, [activeView, myTracks, likedTracks, tracks]);
 
-  const mobileHeaderTitle = useMemo(() => {
-    if (activeView.type === "liked") return `Любимое (${likedTracks.length})`;
-    if (activeView.type === "friend") return activeView.name;
-    return `Мои треки (${myTracks.length})`;
-  }, [activeView, myTracks.length, likedTracks.length]);
-
   const sectionMeta = useMemo(() => {
     if (activeView.type === "friend") {
       return {
@@ -521,7 +519,13 @@ export default function App() {
     };
   }, [activeView]);
 
-  // Плавное затухание за 4 секунды до конца и громкость через нативный audio.volume
+  const handleSelectView = useCallback((view) => {
+    setActiveView(view);
+    setIsMobileFriendsOpen(false);
+    setIsMobileMenuOpen(false);
+  }, []);
+
+  // Плавное затухание за 4 секунды до конца через нативный audio.volume
   const applyNativeVolumeWithFade = useCallback(() => {
     const audio = audioRef.current;
     if (!audio) return;
@@ -562,7 +566,6 @@ export default function App() {
     }
   }, []);
 
-  // Загрузка аудио с тихим обновлением токена при 401
   const loadAudioWithSilentRefresh = useCallback(
     async (fileId) => {
       const session = getSavedSession();
@@ -605,7 +608,6 @@ export default function App() {
       setDuration(0);
       setStatusMessage("");
 
-      // На мобильном экране при каждом запуске ставим 100% громкость
       if (isMobileViewport()) {
         volumeRef.current = 1;
         setVolume(1);
@@ -634,7 +636,7 @@ export default function App() {
           setVolume(1);
         }
 
-        // 2. Подставляем blob: URL и запускаем звук
+        // 2. Подставляем blob: URL и запускаем воспроизведение
         audio.src = url;
         audio.muted = false;
         audio.volume = isMobileViewport() ? 1 : volumeRef.current;
@@ -786,7 +788,6 @@ export default function App() {
     [applyNativeVolumeWithFade]
   );
 
-  // Лайк: добавляет трек (свой или друга) в «Любимое» текущего пользователя
   const handleToggleLike = async (track) => {
     const nextLiked = !likedIds.has(track.id);
 
@@ -966,7 +967,6 @@ export default function App() {
     };
   }, [authStatus, handleNext, applyNativeVolumeWithFade]);
 
-  // Закрытый экран входа — если userEmail пустой/недействителен или доступ закрыт
   if (authStatus !== "allowed" || !isValidEmail(currentUserEmail)) {
     return (
       <AuthScreen
@@ -984,51 +984,174 @@ export default function App() {
     <div className="fixed inset-0 flex flex-col bg-[#0F0F0F] text-[#F5F5F5] overflow-hidden">
       <audio ref={audioRef} preload="auto" playsInline />
 
-      {/* Компактная мобильная шапка (< 768px): ☰ Меню + текущий раздел + Войти/Выйти */}
-      <header className="flex md:hidden items-center justify-between gap-2 px-3 py-2.5 bg-[#181818] border-b border-[#2A2A2A] shrink-0">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <button
-            type="button"
-            onClick={() => setIsMobileMenuOpen(true)}
-            aria-label="Открыть меню"
-            className="flex items-center gap-1.5 px-2.5 py-1.5 bg-[#0F0F0F] border border-[#2A2A2A] text-xs font-medium text-[#FFFFFF] hover:bg-[#202020] shrink-0"
-          >
-            <Menu size={16} strokeWidth={1.75} />
-            <span>Меню</span>
-          </button>
-          <span className="text-sm font-medium text-[#F5F5F5] truncate">
-            {mobileHeaderTitle}
-          </span>
-        </div>
-
-        <div className="flex items-center gap-1.5 shrink-0">
-          {(!accessToken || needsDriveReauth) && (
+      {/* Мобильная верхняя навигация (< 768px): Меню, Друзья, Войти/Выйти + вкладки */}
+      <div className="flex flex-col md:hidden shrink-0 bg-[#181818] border-b border-[#2A2A2A]">
+        {/* Строка 1: ☰ Меню | 👥 Друзья | Войти / Выйти */}
+        <header className="flex items-center justify-between gap-2 px-3 py-2 border-b border-[#2A2A2A]">
+          <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
-              onClick={handleReauthDrive}
-              disabled={isReauthingDrive}
-              className="flex items-center gap-1 px-2.5 py-1.5 bg-[#FFFFFF] text-[#0F0F0F] text-xs font-medium hover:bg-[#E0E0E0] disabled:opacity-50"
+              onClick={() => {
+                setIsMobileFriendsOpen(false);
+                setIsMobileMenuOpen(true);
+              }}
+              aria-label="Открыть меню"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 bg-[#0F0F0F] border border-[#2A2A2A] text-xs font-medium text-[#FFFFFF] hover:bg-[#202020] shrink-0"
             >
-              <LogIn size={13} strokeWidth={2} />
-              <span>{isReauthingDrive ? "..." : "Войти"}</span>
+              <Menu size={15} strokeWidth={1.75} />
+              <span>Меню</span>
             </button>
-          )}
+
+            <button
+              type="button"
+              onClick={() => {
+                setIsMobileMenuOpen(false);
+                setIsMobileFriendsOpen((prev) => !prev);
+              }}
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 border border-[#2A2A2A] text-xs font-medium transition-colors truncate ${
+                isMobileFriendsOpen || activeView.type === "friend"
+                  ? "bg-[#FFFFFF] text-[#0F0F0F]"
+                  : "bg-[#0F0F0F] text-[#F5F5F5] hover:bg-[#202020]"
+              }`}
+            >
+              <Users size={14} strokeWidth={1.75} className="shrink-0" />
+              <span className="truncate">
+                {activeView.type === "friend" ? activeView.name : "Друзья"}
+              </span>
+              <span
+                className={`text-[11px] tabular-nums shrink-0 ${
+                  isMobileFriendsOpen || activeView.type === "friend"
+                    ? "text-[#0F0F0F]/70"
+                    : "text-[#8A8A8A]"
+                }`}
+              >
+                {friends.length}
+              </span>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {(!accessToken || needsDriveReauth) && (
+              <button
+                type="button"
+                onClick={handleReauthDrive}
+                disabled={isReauthingDrive}
+                className="flex items-center gap-1 px-2.5 py-1.5 bg-[#FFFFFF] text-[#0F0F0F] text-xs font-medium hover:bg-[#E0E0E0] disabled:opacity-50"
+              >
+                <LogIn size={13} strokeWidth={2} />
+                <span>{isReauthingDrive ? "..." : "Войти"}</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="flex items-center gap-1 px-2.5 py-1.5 bg-[#0F0F0F] border border-[#2A2A2A] text-xs font-medium text-[#F5F5F5] hover:bg-[#202020] hover:text-[#FFFFFF]"
+            >
+              <LogOut size={13} strokeWidth={1.75} />
+              <span>Выйти</span>
+            </button>
+          </div>
+        </header>
+
+        {/* Выпадающий список друзей на мобильном (открывается по тапу на «Друзья») */}
+        {isMobileFriendsOpen && (
+          <div className="bg-[#0F0F0F] border-b border-[#2A2A2A] max-h-60 overflow-y-auto">
+            <div className="flex items-center justify-between px-3 py-2 border-b border-[#2A2A2A] bg-[#181818]">
+              <span className="text-[11px] uppercase tracking-wider text-[#8A8A8A]">
+                Библиотеки друзей ({friends.length})
+              </span>
+              <button
+                type="button"
+                onClick={() => setIsMobileFriendsOpen(false)}
+                aria-label="Закрыть список друзей"
+                className="p-1 text-[#8A8A8A] hover:text-[#FFFFFF]"
+              >
+                <X size={14} />
+              </button>
+            </div>
+
+            {friends.length === 0 ? (
+              <div className="px-3 py-3 text-xs text-[#8A8A8A]">
+                В списке друзей пока никого нет.
+              </div>
+            ) : (
+              friends.map((friend) => {
+                const isSelected =
+                  activeView.type === "friend" &&
+                  activeView.email === friend.email;
+                return (
+                  <button
+                    key={friend.email}
+                    type="button"
+                    onClick={() =>
+                      handleSelectView({
+                        type: "friend",
+                        email: friend.email,
+                        name: friend.name,
+                      })
+                    }
+                    className={`w-full flex items-center justify-between gap-3 px-3 py-2.5 text-xs border-b border-[#2A2A2A] last:border-b-0 text-left transition-colors ${
+                      isSelected
+                        ? "bg-[#181818] text-[#FFFFFF] font-semibold"
+                        : "bg-[#0F0F0F] text-[#F5F5F5] hover:bg-[#181818]"
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <User size={14} strokeWidth={1.75} className="text-[#8A8A8A] shrink-0" />
+                      <span className="truncate">{friend.name}</span>
+                    </span>
+                    <span className="text-[11px] text-[#8A8A8A] tabular-nums shrink-0">
+                      {friend.count} трек.
+                    </span>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        )}
+
+        {/* Строка 2: Быстрые вкладки «Мои треки» и «Любимое» */}
+        <nav className="grid grid-cols-2">
           <button
             type="button"
-            onClick={handleLogout}
-            className="flex items-center gap-1 px-2.5 py-1.5 bg-[#0F0F0F] border border-[#2A2A2A] text-xs font-medium text-[#F5F5F5] hover:bg-[#202020] hover:text-[#FFFFFF]"
+            onClick={() => handleSelectView({ type: "my" })}
+            className={`flex items-center justify-center gap-2 px-3 py-2.5 text-xs font-medium border-r border-[#2A2A2A] transition-colors ${
+              activeView.type === "my"
+                ? "bg-[#0F0F0F] text-[#FFFFFF]"
+                : "bg-[#181818] text-[#8A8A8A] hover:text-[#F5F5F5]"
+            }`}
           >
-            <LogOut size={13} strokeWidth={1.75} />
-            <span>Выйти</span>
+            <Music size={14} strokeWidth={1.75} />
+            <span>Мои треки</span>
+            <span className="text-[11px] text-[#8A8A8A] tabular-nums">
+              {myTracks.length}
+            </span>
           </button>
-        </div>
-      </header>
 
-      {/* Рабочая область: 3 колонки на ПК, список треков + выдвижное меню на Android */}
+          <button
+            type="button"
+            onClick={() => handleSelectView({ type: "liked" })}
+            className={`flex items-center justify-center gap-2 px-3 py-2.5 text-xs font-medium transition-colors ${
+              activeView.type === "liked"
+                ? "bg-[#0F0F0F] text-[#FFFFFF]"
+                : "bg-[#181818] text-[#8A8A8A] hover:text-[#F5F5F5]"
+            }`}
+          >
+            <Heart size={14} strokeWidth={1.75} />
+            <span>Любимое</span>
+            <span className="text-[11px] text-[#8A8A8A] tabular-nums">
+              {likedTracks.length}
+            </span>
+          </button>
+        </nav>
+      </div>
+
+      {/* Рабочая область: 3 колонки на ПК, список треков + шторка на телефоне */}
       <div className="flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden">
         <Sidebar
           activeView={activeView}
-          onSelectView={setActiveView}
+          onSelectView={handleSelectView}
           myCount={myTracks.length}
           likedCount={likedTracks.length}
           friends={friends}
@@ -1063,8 +1186,9 @@ export default function App() {
         <VolumeBar volume={volume} onChange={setVolume} />
       </div>
 
-      {/* Нижняя панель управления */}
+      {/* Нижняя панель управления с плавным прогресс-баром 60 FPS */}
       <PlayerBar
+        audioRef={audioRef}
         track={currentTrack}
         isPlaying={isPlaying}
         currentTime={currentTime}
