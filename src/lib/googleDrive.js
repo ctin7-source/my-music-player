@@ -21,10 +21,25 @@ export function clearSavedToken() {
   localStorage.removeItem(EXPIRY_KEY);
 }
 
-export function requestGoogleToken(prompt = "") {
+export function logoutGoogle(accessToken) {
+  clearSavedToken();
+  if (accessToken && window.google?.accounts?.oauth2?.revoke) {
+    try {
+      window.google.accounts.oauth2.revoke(accessToken, () => {});
+    } catch {
+      // Игнорируем ошибку отзыва, локальный токен уже очищен
+    }
+  }
+}
+
+export function requestGoogleToken(prompt = "select_account") {
   return new Promise((resolve, reject) => {
     if (!window.google?.accounts?.oauth2) {
-      reject(new Error("Google Identity Services ещё не загружен"));
+      reject(
+        new Error(
+          "Google Identity Services ещё загружается. Подожди секунду и попробуй снова."
+        )
+      );
       return;
     }
 
@@ -45,6 +60,34 @@ export function requestGoogleToken(prompt = "") {
 
     tokenClient.requestAccessToken({ prompt });
   });
+}
+
+/**
+ * Получает email авторизованного пользователя через Google Drive API (about.get)
+ */
+export async function fetchGoogleUserEmail(accessToken) {
+  const url =
+    "https://www.googleapis.com/drive/v3/about?fields=user(emailAddress,displayName)";
+  const res = await fetch(url, {
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+    },
+  });
+
+  if (res.status === 401) {
+    clearSavedToken();
+    throw new Error("AUTH_EXPIRED");
+  }
+  if (!res.ok) {
+    throw new Error(`Не удалось получить email из Google (${res.status})`);
+  }
+
+  const data = await res.json();
+  const email = data?.user?.emailAddress;
+  if (!email) {
+    throw new Error("Google не вернул email пользователя");
+  }
+  return email.trim().toLowerCase();
 }
 
 export async function fetchDriveFileBlob(fileId, accessToken) {
