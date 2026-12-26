@@ -10,6 +10,8 @@ import {
   Heart,
   FileText,
   Music,
+  Volume2,
+  VolumeX,
 } from "lucide-react";
 import { getCoverObjectUrl } from "../lib/mediaCache";
 
@@ -25,6 +27,7 @@ export default function PlayerBar({
   isPlaying,
   currentTime,
   duration,
+  volume = 1,
   shuffle,
   repeatMode, // "off" | "all" | "one"
   accessToken,
@@ -33,6 +36,7 @@ export default function PlayerBar({
   onPrev,
   onNext,
   onSeek,
+  onToggleMute,
   onToggleShuffle,
   onCycleRepeat,
   onToggleLike,
@@ -52,6 +56,9 @@ export default function PlayerBar({
       active = false;
     };
   }, [track?.drive_cover_id, accessToken]);
+
+  const volumePercent = Math.round((Number.isFinite(volume) ? volume : 1) * 100);
+  const isMuted = volumePercent === 0;
 
   return (
     <footer className="bg-[#181818] border-t border-[#2A2A2A] px-3 md:px-4 py-2.5 shrink-0">
@@ -75,15 +82,15 @@ export default function PlayerBar({
         </span>
       </div>
 
-      {/* Основная строка управления */}
-      <div className="flex items-center justify-between gap-3">
+      {/* Основная строка управления (на ПК — 1 строка, на мобильном — без скученности) */}
+      <div className="flex flex-wrap md:flex-nowrap items-center justify-between gap-x-3 gap-y-2">
         {/* Мини-обложка, название, исполнитель (клик открывает текст) */}
         <button
           type="button"
           onClick={() => track && onToggleLyrics()}
           disabled={!track}
           title="Открыть текст песни"
-          className="flex items-center gap-3 min-w-0 flex-1 text-left disabled:opacity-50"
+          className="order-1 flex items-center gap-3 min-w-0 flex-1 text-left disabled:opacity-50"
         >
           <div className="w-11 h-11 bg-[#0F0F0F] border border-[#2A2A2A] shrink-0 flex items-center justify-center overflow-hidden">
             {coverUrl ? (
@@ -107,7 +114,7 @@ export default function PlayerBar({
         </button>
 
         {/* Центральные кнопки воспроизведения */}
-        <div className="flex items-center gap-1 md:gap-2 shrink-0">
+        <div className="order-3 md:order-2 w-full md:w-auto flex items-center justify-center gap-2 pt-2 md:pt-0 border-t md:border-t-0 border-[#2A2A2A] shrink-0">
           <button
             type="button"
             onClick={onToggleShuffle}
@@ -171,8 +178,27 @@ export default function PlayerBar({
           </button>
         </div>
 
-        {/* Правые действия: Текст и Лайк */}
-        <div className="flex items-center gap-1 md:gap-2 flex-1 justify-end shrink-0">
+        {/* Правые действия: Звук (видим на мобильных и ПК), Текст и Лайк */}
+        <div className="order-2 md:order-3 flex items-center gap-1 md:gap-2 md:flex-1 justify-end shrink-0">
+          <button
+            type="button"
+            onClick={onToggleMute}
+            aria-label={isMuted ? "Включить звук 100%" : "Отключить звук"}
+            title={isMuted ? "Включить звук (100%)" : "Отключить звук"}
+            className={`flex items-center gap-1 px-2 py-1.5 bg-[#0F0F0F] border border-[#2A2A2A] text-xs tabular-nums transition-colors ${
+              isMuted
+                ? "text-[#8A8A8A] hover:text-[#FFFFFF]"
+                : "text-[#FFFFFF] hover:bg-[#202020]"
+            }`}
+          >
+            {isMuted ? (
+              <VolumeX size={15} strokeWidth={1.75} />
+            ) : (
+              <Volume2 size={15} strokeWidth={1.75} />
+            )}
+            <span>{volumePercent}%</span>
+          </button>
+
           <button
             type="button"
             onClick={onToggleLyrics}

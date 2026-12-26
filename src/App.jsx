@@ -24,13 +24,13 @@ import LyricsView from "./components/LyricsView";
 const FADE_OUT_SECONDS = 4;
 const AUTH_CHECK_TIMEOUT_MS = 3000;
 
-// Минимальный валидный WAV-файл тишины для синхронного прогрева <audio> в момент клика на Android
-const SILENT_WAV_URI =
-  "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
-
-const IS_MOBILE =
+const IS_MOBILE_UA =
   typeof navigator !== "undefined" &&
   /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+
+function isMobileViewport() {
+  return typeof window !== "undefined" && window.innerWidth < 768;
+}
 
 function normalizeEmail(email) {
   return (email || "").trim().toLowerCase();
@@ -85,10 +85,14 @@ export default function App() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
+
+  // На мобильном экране (< 768px) всегда стартуем со 100% громкостью, игнорируя 0 из localStorage
   const [volume, setVolume] = useState(() => {
+    if (isMobileViewport()) return 1;
     const saved = Number(localStorage.getItem("player_volume"));
     return Number.isFinite(saved) && saved >= 0 && saved <= 1 ? saved : 0.8;
   });
+
   const [shuffle, setShuffle] = useState(false);
   const [repeatMode, setRepeatMode] = useState("all");
   const [isLyricsOpen, setIsLyricsOpen] = useState(false);
@@ -98,18 +102,38 @@ export default function App() {
 
   // Аудио и Web Audio API ссылки
   const audioRef = useRef(null);
-  const playPromiseRef = useRef(null);
   const audioCtxRef = useRef(null);
   const gainNodeRef = useRef(null);
   const sourceNodeRef = useRef(null);
   const objectUrlRef = useRef(null);
   const volumeRef = useRef(volume);
   const playRequestIdRef = useRef(0);
+  const playPromiseRef = useRef(null);
+  const isTrackLoadingRef = useRef(false);
 
   useEffect(() => {
     volumeRef.current = volume;
-    localStorage.setItem("player_volume", String(volume));
+    if (!isMobileViewport()) {
+      localStorage.setItem("player_volume", String(volume));
+    }
   }, [volume]);
+
+  // При монтировании плеера на мобильной ширине принудительно выставляем audio.muted = false и audio.volume = 1
+  useEffect(() => {
+    if (authStatus !== "allowed") return;
+    const audio = audioRef.current;
+    if (isMobileViewport()) {
+      volumeRef.current = 1;
+      setVolume(1);
+      if (audio) {
+        audio.muted = false;
+        audio.volume = 1;
+      }
+    } else if (audio) {
+      audio.muted = volumeRef.current === 0;
+      audio.volume = volumeRef.current;
+    }
+  }, [authStatus]);
 
   // Загрузка библиотеки треков и лайков из Supabase
   const loadLibrary = useCallback(async (userEmail) => {
@@ -245,10 +269,8 @@ export default function App() {
     const session = getSavedSession();
 
     if (session.userEmail) {
-      // Сразу грузим библиотеку, не блокируя интерфейс экраном «Проверка доступа...»
       loadLibrary(session.userEmail);
 
-      // Фоновая проверка допуска с таймаутом 3 сек
       checkAllowedUser(session.userEmail)
         .then(({ list, matched }) => {
           if (!active) return;
@@ -265,7 +287,6 @@ export default function App() {
           // При офлайне или таймауте > 3 сек оставляем пользователя в плеере (кэш работает)
         });
 
-      // Если Google-токен истёк — тихо обновляем его в фоне
       if (!session.isTokenValid) {
         refreshTokenSilently(session.userEmail)
           .then((newToken) => {
@@ -366,8 +387,11 @@ export default function App() {
   };
 
   const handleLogout = () => {
+    playRequestIdRef.current += 1;
+    isTrackLoadingRef.current = false;
+    playPromiseRef.current = null;
+
     if (audioRef.current) {
-      audioRef.current.pause();
       audioRef.current.removeAttribute("src");
       audioRef.current.load();
     }
@@ -480,9 +504,9 @@ export default function App() {
   }, [activeView]);
 
   // Web Audio API используется только на ПК для плавного fade-out.
-  // На Android/iOS играем напрямую через нативный <audio>, чтобы AudioContext не глушил звук.
+  // На Android/мобильном экране играем напрямую через нативный <audio>.
   const ensureDesktopAudioGraph = useCallback(() => {
-    if (IS_MOBILE) return;
+    if (IS_MOBILE_UA || isMobileViewport()) return;
     const audio = audioRef.current;
     if (!audio) return;
 
@@ -524,13 +548,20 @@ export default function App() {
       }
     }
 
-    if (IS_MOBILE || !gainNodeRef.current || !audioCtxRef.current) {
-      audio.volume = Math.max(0, Math.min(1, volumeRef.current * fadeFactor));
+    const baseVolume = volumeRef.current;
+    audio.muted = baseVolume === 0;
+
+    if (
+      IS_MOBILE_UA ||
+      isMobileViewport() ||
+      !gainNodeRef.current ||
+      !audioCtxRef.current
+    ) {
+      audio.volume = Math.max(0, Math.min(1, baseVolume * fadeFactor));
       return;
     }
 
-    // На ПК: громкость держит audio.volume, а плавное затухание делает GainNode
-    audio.volume = volumeRef.current;
+    audio.volume = baseVolume;
     gainNodeRef.current.gain.setTargetAtTime(
       fadeFactor,
       audioCtxRef.current.currentTime,
@@ -542,13 +573,22 @@ export default function App() {
     applyGainWithFade();
   }, [volume, applyGainWithFade]);
 
-  // Синхронный прогрев <audio> внутри пользовательского клика (разблокирует звук на Android Chrome)
-  const primeAudioForMobile = useCallback(() => {
+  // Переключение Mute / Unmute (100% громкость в один тап на телефоне)
+  const handleToggleMute = useCallback(() => {
     const audio = audioRef.current;
+    const shouldUnmute = isMobileViewport()
+      ? volumeRef.current < 1
+      : volumeRef.current === 0;
+    const nextVolume = shouldUnmute ? 1 : 0;
+
+    volumeRef.current = nextVolume;
+    setVolume(nextVolume);
+
     if (audio) {
-      audio.load();
+      audio.muted = nextVolume === 0;
+      audio.volume = nextVolume;
     }
-  }, [ensureDesktopAudioGraph]);
+  }, []);
 
   // Получение аудио с автоматическим тихим обновлением токена при 401
   const loadAudioWithSilentRefresh = useCallback(
@@ -563,7 +603,6 @@ export default function App() {
           throw err;
         }
 
-        // Пытаемся тихо обновить токен в фоне
         try {
           const freshToken = await refreshTokenSilently(currentUserEmail);
           setAccessToken(freshToken);
@@ -580,7 +619,7 @@ export default function App() {
     [accessToken, currentUserEmail]
   );
 
-  // Запуск конкретного трека
+  // Запуск конкретного трека без гонки play() / pause()
   const playTrack = useCallback(
     async (track) => {
       if (!track) return;
@@ -588,17 +627,27 @@ export default function App() {
       if (!audio) return;
 
       const requestId = ++playRequestIdRef.current;
-
-      // 1. Синхронно прогреваем <audio> прямо в обработчике клика (до первого await!)
-      primeAudioForMobile();
-
+      isTrackLoadingRef.current = true;
       setCurrentTrackId(track.id);
+      setCurrentTime(0);
+      setDuration(0);
       setStatusMessage("");
+
+      // На мобильном экране при каждом запуске трека принудительно выставляем 100% звук
+      if (isMobileViewport()) {
+        volumeRef.current = 1;
+        setVolume(1);
+      }
+
+      // 1. Синхронно внутри пользовательского клика вызываем ТОЛЬКО audio.load()
+      audio.muted = false;
+      audio.volume = isMobileViewport() ? 1 : volumeRef.current;
+      ensureDesktopAudioGraph();
+      audio.load();
 
       try {
         const url = await loadAudioWithSilentRefresh(track.drive_audio_id);
 
-        // Если пользователь успел кликнуть другой трек, пока этот скачивался
         if (requestId !== playRequestIdRef.current) {
           URL.revokeObjectURL(url);
           return;
@@ -609,26 +658,22 @@ export default function App() {
         }
         objectUrlRef.current = url;
 
+        // 2. Подставляем готовый blobUrl, гарантируем включённый звук и запускаем
+        if (isMobileViewport()) {
+          volumeRef.current = 1;
+          setVolume(1);
+        }
+
         audio.src = url;
         audio.muted = false;
-        audio.volume = volumeRef.current;
-        const playPromise = audio.play();
-        playPromiseRef.current = playPromise;
-        if (playPromise !== undefined) {
-          try {
-            await playPromise;
-          } catch (playErr) {
-            if (playErr?.name !== 'AbortError') {
-              throw playErr;
-            }
-          }
-        }
-        audio.load();
-        audio.currentTime = 0;
-        audio.muted = false;
-        audio.volume = volumeRef.current;
+        audio.volume = isMobileViewport() ? 1 : volumeRef.current;
 
-        if (!IS_MOBILE && gainNodeRef.current && audioCtxRef.current) {
+        if (
+          !IS_MOBILE_UA &&
+          !isMobileViewport() &&
+          gainNodeRef.current &&
+          audioCtxRef.current
+        ) {
           gainNodeRef.current.gain.cancelScheduledValues(
             audioCtxRef.current.currentTime
           );
@@ -638,20 +683,40 @@ export default function App() {
           );
         }
 
-        await audio.play();
+        const playPromise = audio.play();
+        playPromiseRef.current = playPromise;
+
+        if (playPromise !== undefined) {
+          await playPromise;
+        }
+
+        if (requestId !== playRequestIdRef.current) return;
+
         setIsPlaying(true);
         setCachedIds((prev) => new Set(prev).add(track.drive_audio_id));
       } catch (err) {
         if (requestId !== playRequestIdRef.current) return;
+        if (err?.name === "AbortError") return;
         setIsPlaying(false);
-        setStatusMessage("Ошибка воспроизведения: " + err.message);
+        setStatusMessage(
+          "Ошибка воспроизведения: " + (err?.message || String(err))
+        );
+      } finally {
+        if (requestId === playRequestIdRef.current) {
+          playPromiseRef.current = null;
+          isTrackLoadingRef.current = false;
+        }
       }
     },
-    [primeAudioForMobile, loadAudioWithSilentRefresh]
+    [ensureDesktopAudioGraph, loadAudioWithSilentRefresh]
   );
 
   const handleSelectTrack = (track) => {
-    if (currentTrack?.id === track.id && objectUrlRef.current) {
+    if (
+      currentTrack?.id === track.id &&
+      objectUrlRef.current &&
+      !isTrackLoadingRef.current
+    ) {
       setIsLyricsOpen(true);
       return;
     }
@@ -662,25 +727,46 @@ export default function App() {
     const audio = audioRef.current;
     if (!audio || !currentTrack) return;
 
-    if (!objectUrlRef.current || audio.src === SILENT_WAV_URI) {
+    if (isTrackLoadingRef.current) return;
+
+    if (!objectUrlRef.current) {
       playTrack(currentTrack);
       return;
     }
 
-    audio.muted = false;
+    audio.muted = volumeRef.current === 0;
     audio.volume = volumeRef.current;
     ensureDesktopAudioGraph();
 
     if (audio.paused) {
       try {
-        await audio.play();
+        const playPromise = audio.play();
+        playPromiseRef.current = playPromise;
+        if (playPromise !== undefined) {
+          await playPromise;
+        }
         setIsPlaying(true);
       } catch (err) {
-        setStatusMessage("Ошибка воспроизведения: " + err.message);
+        if (err?.name !== "AbortError") {
+          setStatusMessage(
+            "Ошибка воспроизведения: " + (err?.message || String(err))
+          );
+        }
+      } finally {
+        playPromiseRef.current = null;
       }
     } else {
-      audio.pause();
-      setIsPlaying(false);
+      if (playPromiseRef.current) {
+        try {
+          await playPromiseRef.current;
+        } catch {
+          // Игнорируем отменённый play()
+        }
+      }
+      if (!isTrackLoadingRef.current) {
+        audio.pause();
+        setIsPlaying(false);
+      }
     }
   }, [currentTrack, ensureDesktopAudioGraph, playTrack]);
 
@@ -732,7 +818,7 @@ export default function App() {
   const handleSeek = useCallback(
     (time) => {
       const audio = audioRef.current;
-      if (!audio) return;
+      if (!audio || isTrackLoadingRef.current) return;
       audio.currentTime = time;
       setCurrentTime(time);
       applyGainWithFade();
@@ -904,26 +990,19 @@ export default function App() {
     if (!audio) return;
 
     const onTimeUpdate = () => {
-      if (audio.src === SILENT_WAV_URI) return;
       setCurrentTime(audio.currentTime);
       applyGainWithFade();
     };
     const onLoadedMetadata = () => {
-      if (audio.src === SILENT_WAV_URI) return;
       setDuration(audio.duration || 0);
     };
     const onEnded = () => {
-      if (audio.src === SILENT_WAV_URI) return;
-      handleNext();
+      if (!isTrackLoadingRef.current) {
+        handleNext();
+      }
     };
-    const onPlay = () => {
-      if (audio.src === SILENT_WAV_URI) return;
-      setIsPlaying(true);
-    };
-    const onPause = () => {
-      if (audio.src === SILENT_WAV_URI) return;
-      setIsPlaying(false);
-    };
+    const onPlay = () => setIsPlaying(true);
+    const onPause = () => setIsPlaying(false);
 
     audio.addEventListener("timeupdate", onTimeUpdate);
     audio.addEventListener("loadedmetadata", onLoadedMetadata);
@@ -996,6 +1075,7 @@ export default function App() {
         isPlaying={isPlaying}
         currentTime={currentTime}
         duration={duration}
+        volume={volume}
         shuffle={shuffle}
         repeatMode={repeatMode}
         accessToken={accessToken}
@@ -1004,6 +1084,7 @@ export default function App() {
         onPrev={handlePrev}
         onNext={handleNext}
         onSeek={handleSeek}
+        onToggleMute={handleToggleMute}
         onToggleShuffle={() => setShuffle((s) => !s)}
         onCycleRepeat={cycleRepeat}
         onToggleLike={handleToggleLike}
