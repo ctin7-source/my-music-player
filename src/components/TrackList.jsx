@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Heart, Music, HardDriveDownload, WifiOff } from "lucide-react";
+import { Heart, Music, HardDriveDownload } from "lucide-react";
 import { getCoverObjectUrl } from "../lib/mediaCache";
 
 function TrackRow({
@@ -58,7 +58,9 @@ function TrackRow({
       <div className="min-w-0 flex-1">
         <div
           className={`text-sm truncate ${
-            isActive ? "font-semibold text-[#FFFFFF]" : "font-normal text-[#F5F5F5]"
+            isActive
+              ? "font-semibold text-[#FFFFFF]"
+              : "font-normal text-[#F5F5F5]"
           }`}
         >
           {track.title}
@@ -102,28 +104,23 @@ export default function TrackList({
   isPlaying,
   cachedIds,
   accessToken,
-  isDriveConnected,
-  onConnectDrive,
+  sectionTitle,
+  emptyMessage,
   onSelectTrack,
   onToggleLike,
   statusMessage,
 }) {
   return (
     <main className="flex-1 flex flex-col min-w-0 bg-[#0F0F0F] overflow-hidden">
-      {/* Баннер подключения Google Диска на мобильных или если токен истёк */}
-      {!isDriveConnected && (
-        <div className="flex items-center justify-between gap-3 px-4 py-2.5 bg-[#181818] border-b border-[#2A2A2A] text-xs">
-          <span className="text-[#8A8A8A] flex items-center gap-2">
-            <WifiOff size={14} />
-            Для загрузки новых треков подключи Google Диск (кэшированные играют офлайн).
+      {/* Компактный заголовок текущего раздела (например, имя выбранного друга) */}
+      {sectionTitle && (
+        <div className="flex items-center justify-between px-4 py-2.5 bg-[#181818] border-b border-[#2A2A2A]">
+          <span className="text-xs font-medium text-[#FFFFFF] truncate">
+            {sectionTitle}
           </span>
-          <button
-            type="button"
-            onClick={onConnectDrive}
-            className="px-3 py-1 bg-[#0F0F0F] border border-[#2A2A2A] text-[#FFFFFF] hover:bg-[#202020] shrink-0"
-          >
-            Войти
-          </button>
+          <span className="text-xs text-[#8A8A8A] tabular-nums shrink-0">
+            {tracks.length}
+          </span>
         </div>
       )}
 
@@ -137,7 +134,7 @@ export default function TrackList({
       <div className="flex-1 overflow-y-auto">
         {tracks.length === 0 ? (
           <div className="h-full flex items-center justify-center text-sm text-[#8A8A8A] px-6 text-center">
-            Треков пока нет. Загрузи музыку через Telegram-бота или скрипт импорта.
+            {emptyMessage || "Треков пока нет."}
           </div>
         ) : (
           tracks.map((track, idx) => (
