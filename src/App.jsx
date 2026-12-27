@@ -1,28 +1,32 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-Menu,
-LogOut,
-LogIn,
-Users,
-User,
-Music,
-Heart,
-X,
+  Menu,
+  LogOut,
+  LogIn,
+  Users,
+  User,
+  Music,
+  Heart,
+  X,
 } from "lucide-react";
 import { supabase } from "./lib/supabase";
 import {
-clearTokenOnly,
-fetchGoogleUserEmail,
-getSavedSession,
-logoutGoogle,
-refreshTokenSilently,
-requestGoogleToken,
-saveUserSession,
+  clearTokenOnly,
+  fetchGoogleUserEmail,
+  getSavedSession,
+  logoutGoogle,
+  refreshTokenSilently,
+  requestGoogleToken,
+  saveUserSession,
 } from "./lib/googleDrive";
 import {
-getAudioObjectUrl,
-getCachedAudioIds,
-getCoverObjectUrl,
+  downloadAndCacheAudio,
+  getAllCachedTrackIds,
+  getAudioObjectUrl,
+  getCachedAudio,
+  getCoverObjectUrl,
+  removeCachedAudio,
+  requestPersistentStorage,
 } from "./lib/mediaCache";
 import AuthScreen from "./components/AuthScreen";
 import Sidebar from "./components/Sidebar";
@@ -35,1713 +39,1860 @@ const FADE_OUT_SECONDS = 4;
 const AUTH_CHECK_TIMEOUT_MS = 3000;
 const MAKEUP_GAIN_VALUE = 1.25;
 
+// Ключи локального кэша метаданных, чтобы список треков открывался и без интернета
+const CACHED_TRACKS_STORAGE_KEY = "offline_tracks_metadata_v1";
+const CACHED_USERS_STORAGE_KEY = "offline_allowed_users_v1";
+const CACHED_LIKES_STORAGE_KEY = "offline_liked_ids_v1";
+
 function isMobileViewport() {
-return typeof window !== "undefined" && window.innerWidth < 768;
+  return typeof window !== "undefined" && window.innerWidth < 768;
 }
 
 function normalizeEmail(email) {
-return (email || "").trim().toLowerCase();
+  return (email || "").trim().toLowerCase();
 }
 
 function isValidEmail(email) {
-const normalized = normalizeEmail(email);
-return /^[^\s@]+@[^\s@]+.[^\s@]+$/.test(normalized);
+  const normalized = normalizeEmail(email);
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized);
 }
 
 function getUserDisplayName(userRow) {
-const name = (userRow?.name || userRow?.display_name || "").trim();
-if (name) return name;
-const email = normalizeEmail(userRow?.email);
-return email ? email.split("@")[0] : "Друг";
+  const name = (userRow?.name || userRow?.display_name || "").trim();
+  if (name) return name;
+  const email = normalizeEmail(userRow?.email);
+  return email ? email.split("@")[0] : "Друг";
 }
 
 function withTimeout(promise, ms, errorMessage = "TIMEOUT") {
-return Promise.race([
-promise,
-new Promise((_, reject) =>
-setTimeout(() => reject(new Error(errorMessage)), ms)
-),
-]);
+  return Promise.race([
+    promise,
+    new Promise((_, reject) =>
+      setTimeout(() => reject(new Error(errorMessage)), ms)
+    ),
+  ]);
 }
 
 function getMaxShuffleBufferSize(playlistLength) {
-return Math.max(1, Math.floor(playlistLength * 0.7));
+  return Math.max(1, Math.floor(playlistLength * 0.7));
+}
+
+function readJsonFromStorage(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    return parsed ?? fallback;
+  } catch {
+    return fallback;
+  }
 }
 
 export default function App() {
-const initialSession = useMemo(() => {
-const s = getSavedSession();
-const validEmail = isValidEmail(s.userEmail) ? s.userEmail : null;
-if (!validEmail && s.userEmail) {
-logoutGoogle(null);
-}
-return { ...s, userEmail: validEmail };
-}, []);
-
-const [authStatus, setAuthStatus] = useState(() =>
-initialSession.userEmail ? "allowed" : "unauthenticated"
-);
-const [authError, setAuthError] = useState("");
-const [isAuthenticating, setIsAuthenticating] = useState(false);
-const [accessToken, setAccessToken] = useState(
-() => initialSession.accessToken
-);
-const [currentUserEmail, setCurrentUserEmail] = useState(
-() => initialSession.userEmail
-);
-const [savedUserName, setSavedUserName] = useState(
-() => initialSession.userName
-);
-const [allowedUsers, setAllowedUsers] = useState([]);
-const [needsDriveReauth, setNeedsDriveReauth] = useState(
-() => Boolean(initialSession.userEmail) && !initialSession.isTokenValid
-);
-const [isReauthingDrive, setIsReauthingDrive] = useState(false);
-
-// Мобильная навигация: шторка меню и выпадающий список друзей
-const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
-const [isMobileFriendsOpen, setIsMobileFriendsOpen] = useState(false);
-
-// Данные плеера
-const [rawTracks, setRawTracks] = useState([]);
-const [likedIds, setLikedIds] = useState(new Set());
-const [useUserLikesTable, setUseUserLikesTable] = useState(true);
-const [activeView, setActiveView] = useState({ type: "my" });
-const [currentTrackId, setCurrentTrackId] = useState(null);
-const [isPlaying, setIsPlaying] = useState(false);
-const [currentTime, setCurrentTime] = useState(0);
-const [duration, setDuration] = useState(0);
-
-// На мобильном экране (< 768px) всегда громкость 100%
-const [volume, setVolume] = useState(() => {
-if (isMobileViewport()) return 1;
-const saved = Number(localStorage.getItem("player_volume"));
-return Number.isFinite(saved) && saved >= 0 && saved <= 1 ? saved : 0.8;
-});
-
-const [shuffle, setShuffle] = useState(false);
-const [repeatMode, setRepeatMode] = useState("all");
-const [isLyricsOpen, setIsLyricsOpen] = useState(false);
-const [cachedIds, setCachedIds] = useState(new Set());
-const [isLoading, setIsLoading] = useState(false);
-const [statusMessage, setStatusMessage] = useState("");
-
-// Два  элемента: основной (с crossOrigin="anonymous" + Web Audio API)
-// и резервный (без crossOrigin и без Web Audio API для безопасного CORS-fallback)
-const primaryAudioRef = useRef(null);
-const fallbackAudioRef = useRef(null);
-const audioRef = useRef(null);
-
-// Узлы Web Audio API (эквалайзер «Поп» + компрессор + выходной GainNode)
-const audioCtxRef = useRef(null);
-const sourceNodeRef = useRef(null);
-const boundAudioElRef = useRef(null);
-const eqInputNodeRef = useRef(null);
-const makeupGainNodeRef = useRef(null);
-const outputGainNodeRef = useRef(null);
-const isCorsFallbackRef = useRef(false);
-const currentSourceUrlRef = useRef(null);
-
-// Состояние текущего воспроизведения и умного перемешивания
-const objectUrlRef = useRef(null);
-const volumeRef = useRef(volume);
-const shuffleRef = useRef(shuffle);
-const activePlaylistRef = useRef([]);
-const shuffleHistoryRef = useRef([]);
-const playHistoryRef = useRef([]);
-const playRequestIdRef = useRef(0);
-const playPromiseRef = useRef(null);
-const isTrackLoadingRef = useRef(false);
-
-useEffect(() => {
-volumeRef.current = volume;
-if (!isMobileViewport()) {
-localStorage.setItem("player_volume", String(volume));
-}
-}, [volume]);
-
-useEffect(() => {
-shuffleRef.current = shuffle;
-}, [shuffle]);
-
-// Загрузка списка треков, друзей и лайков из Supabase
-const loadLibrary = useCallback(async (userEmail) => {
-const email = normalizeEmail(userEmail);
-if (!isValidEmail(email)) return;
-
-setIsLoading(true);
-setStatusMessage("");
-
-try {
-  const [tracksRes, usersRes, likesRes] = await Promise.all([
-    supabase
-      .from("tracks")
-      .select("*")
-      .order("created_at", { ascending: false }),
-    supabase.from("allowed_users").select("*"),
-    supabase
-      .from("user_likes")
-      .select("track_id")
-      .eq("user_email", email),
-  ]);
-
-  if (usersRes.data) {
-    setAllowedUsers(usersRes.data);
-    const me = usersRes.data.find(
-      (u) => normalizeEmail(u.email) === email
-    );
-    if (me) {
-      const displayName = getUserDisplayName(me);
-      setSavedUserName(displayName);
-      saveUserSession({ email, name: displayName });
-    }
-  }
-
-  if (tracksRes.error) {
-    setStatusMessage(
-      "Ошибка загрузки базы Supabase: " + tracksRes.error.message
-    );
-    return;
-  }
-
-  const loadedTracks = tracksRes.data || [];
-  setRawTracks(loadedTracks);
-
-  if (!likesRes.error && Array.isArray(likesRes.data)) {
-    setUseUserLikesTable(true);
-    setLikedIds(new Set(likesRes.data.map((row) => row.track_id)));
-  } else {
-    setUseUserLikesTable(false);
-    setLikedIds(
-      new Set(loadedTracks.filter((t) => t.is_liked).map((t) => t.id))
-    );
-  }
-
-  const cached = await getCachedAudioIds(
-    loadedTracks.map((t) => t.drive_audio_id)
-  );
-  setCachedIds(cached);
-} catch (err) {
-  setStatusMessage(
-    "Не удалось загрузить треки: " + (err?.message || String(err))
-  );
-} finally {
-  setIsLoading(false);
-}
-
-
-}, []);
-
-// Проверка email в таблице allowed_users (таймаут 3 секунды)
-const checkAllowedUser = useCallback(async (email) => {
-const normalized = normalizeEmail(email);
-const { data, error } = await withTimeout(
-supabase.from("allowed_users").select("*"),
-AUTH_CHECK_TIMEOUT_MS,
-"AUTH_TIMEOUT"
-);
-
-if (error) {
-  throw new Error("Ошибка проверки доступа в Supabase: " + error.message);
-}
-
-const list = data || [];
-const matched = list.find((u) => normalizeEmail(u.email) === normalized);
-return { list, matched };
-
-
-}, []);
-
-// Проверка нового входа через токен Google
-const verifySessionWithToken = useCallback(
-async (token) => {
-setAuthStatus("checking");
-setAuthError("");
-
-  try {
-    const { email, displayName } = await fetchGoogleUserEmail(
-      token,
-      AUTH_CHECK_TIMEOUT_MS
-    );
-    setCurrentUserEmail(email);
-
-    const { list, matched } = await checkAllowedUser(email);
-
-    if (!matched) {
-      setAllowedUsers([]);
-      setAuthStatus("denied");
-      return;
-    }
-
-    const resolvedName = getUserDisplayName(matched) || displayName;
-    saveUserSession({ email, name: resolvedName });
-    setSavedUserName(resolvedName);
-    setAllowedUsers(list);
-    setNeedsDriveReauth(false);
-    setAuthStatus("allowed");
-    await loadLibrary(email);
-  } catch (err) {
-    if (err.message === "AUTH_EXPIRED") {
-      clearTokenOnly();
-      setAccessToken(null);
-      setAuthStatus("unauthenticated");
-      return;
-    }
-    setAuthError(
-      err.message === "AUTH_TIMEOUT"
-        ? "Превышено время проверки доступа (3 сек). Проверь интернет и попробуй снова."
-        : err.message
-    );
-    setAuthStatus("unauthenticated");
-  }
-},
-[checkAllowedUser, loadLibrary]
-
-
-);
-
-// Старт приложения
-useEffect(() => {
-let active = true;
-const session = getSavedSession();
-
-if (!isValidEmail(session.userEmail)) {
-  setAuthStatus("unauthenticated");
-  return () => {
-    active = false;
-  };
-}
-
-loadLibrary(session.userEmail);
-
-checkAllowedUser(session.userEmail)
-  .then(({ list, matched }) => {
-    if (!active) return;
-    if (!matched) {
+  const initialSession = useMemo(() => {
+    const s = getSavedSession();
+    const validEmail = isValidEmail(s.userEmail) ? s.userEmail : null;
+    if (!validEmail && s.userEmail) {
       logoutGoogle(null);
-      setAuthStatus("denied");
-      return;
     }
-    const resolvedName = getUserDisplayName(matched);
-    setAllowedUsers(list);
-    setSavedUserName(resolvedName);
-    saveUserSession({ email: session.userEmail, name: resolvedName });
-  })
-  .catch(() => {
-    // Офлайн или таймаут: оставляем в плеере для работы локального кэша
+    return { ...s, userEmail: validEmail };
+  }, []);
+
+  const [authStatus, setAuthStatus] = useState(() =>
+    initialSession.userEmail ? "allowed" : "unauthenticated"
+  );
+  const [authError, setAuthError] = useState("");
+  const [isAuthenticating, setIsAuthenticating] = useState(false);
+  const [accessToken, setAccessToken] = useState(
+    () => initialSession.accessToken
+  );
+  const [currentUserEmail, setCurrentUserEmail] = useState(
+    () => initialSession.userEmail
+  );
+  const [savedUserName, setSavedUserName] = useState(
+    () => initialSession.userName
+  );
+  const [allowedUsers, setAllowedUsers] = useState(() =>
+    initialSession.userEmail
+      ? readJsonFromStorage(CACHED_USERS_STORAGE_KEY, [])
+      : []
+  );
+  const [needsDriveReauth, setNeedsDriveReauth] = useState(
+    () => Boolean(initialSession.userEmail) && !initialSession.isTokenValid
+  );
+  const [isReauthingDrive, setIsReauthingDrive] = useState(false);
+
+  // Мобильная навигация: шторка меню и выпадающий список друзей
+  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [isMobileFriendsOpen, setIsMobileFriendsOpen] = useState(false);
+
+  // Данные плеера (при наличии сохранённой сессии сразу подхватываем кэш метаданных для офлайна)
+  const [rawTracks, setRawTracks] = useState(() =>
+    initialSession.userEmail
+      ? readJsonFromStorage(CACHED_TRACKS_STORAGE_KEY, [])
+      : []
+  );
+  const [likedIds, setLikedIds] = useState(() =>
+    initialSession.userEmail
+      ? new Set(readJsonFromStorage(CACHED_LIKES_STORAGE_KEY, []))
+      : new Set()
+  );
+  const [useUserLikesTable, setUseUserLikesTable] = useState(true);
+  const [activeView, setActiveView] = useState({ type: "my" });
+  const [currentTrackId, setCurrentTrackId] = useState(null);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+
+  // На мобильном экране (< 768px) всегда громкость 100%
+  const [volume, setVolume] = useState(() => {
+    if (isMobileViewport()) return 1;
+    const saved = Number(localStorage.getItem("player_volume"));
+    return Number.isFinite(saved) && saved >= 0 && saved <= 1 ? saved : 0.8;
   });
 
-if (!session.isTokenValid) {
-  refreshTokenSilently(session.userEmail)
-    .then((newToken) => {
-      if (!active) return;
-      setAccessToken(newToken);
+  const [shuffle, setShuffle] = useState(false);
+  const [repeatMode, setRepeatMode] = useState("all");
+  const [isLyricsOpen, setIsLyricsOpen] = useState(false);
+
+  // Офлайн-хранилище IndexedDB: Set сохранённых ID треков и Set скачиваемых прямо сейчас
+  const [cachedIds, setCachedIds] = useState(new Set());
+  const [downloadingIds, setDownloadingIds] = useState(new Set());
+
+  const [isLoading, setIsLoading] = useState(false);
+  const [statusMessage, setStatusMessage] = useState("");
+
+  // Два <audio> элемента: основной (с crossOrigin="anonymous" + Web Audio API)
+  // и резервный (без crossOrigin и без Web Audio API для безопасного CORS-fallback)
+  const primaryAudioRef = useRef(null);
+  const fallbackAudioRef = useRef(null);
+  const audioRef = useRef(null);
+
+  // Узлы Web Audio API (эквалайзер «Поп» + компрессор + выходной GainNode)
+  const audioCtxRef = useRef(null);
+  const sourceNodeRef = useRef(null);
+  const boundAudioElRef = useRef(null);
+  const eqInputNodeRef = useRef(null);
+  const makeupGainNodeRef = useRef(null);
+  const outputGainNodeRef = useRef(null);
+  const isCorsFallbackRef = useRef(false);
+  const currentSourceUrlRef = useRef(null);
+
+  // Состояние текущего воспроизведения и умного перемешивания
+  const objectUrlRef = useRef(null);
+  const volumeRef = useRef(volume);
+  const shuffleRef = useRef(shuffle);
+  const activePlaylistRef = useRef([]);
+  const shuffleHistoryRef = useRef([]);
+  const playHistoryRef = useRef([]);
+  const playRequestIdRef = useRef(0);
+  const playPromiseRef = useRef(null);
+  const isTrackLoadingRef = useRef(false);
+
+  useEffect(() => {
+    volumeRef.current = volume;
+    if (!isMobileViewport()) {
+      localStorage.setItem("player_volume", String(volume));
+    }
+  }, [volume]);
+
+  useEffect(() => {
+    shuffleRef.current = shuffle;
+  }, [shuffle]);
+
+  // Запрос Persistent Storage и загрузка списка ID скачанных в IndexedDB треков при запуске
+  const syncCachedTrackIds = useCallback(async () => {
+    const ids = await getAllCachedTrackIds();
+    setCachedIds(new Set(ids));
+  }, []);
+
+  useEffect(() => {
+    requestPersistentStorage();
+    syncCachedTrackIds();
+  }, [syncCachedTrackIds]);
+
+  // Загрузка списка треков, друзей и лайков из Supabase
+  const loadLibrary = useCallback(
+    async (userEmail) => {
+      const email = normalizeEmail(userEmail);
+      if (!isValidEmail(email)) return;
+
+      setIsLoading(true);
+      setStatusMessage("");
+
+      try {
+        const [tracksRes, usersRes, likesRes] = await Promise.all([
+          supabase
+            .from("tracks")
+            .select("*")
+            .order("created_at", { ascending: false }),
+          supabase.from("allowed_users").select("*"),
+          supabase
+            .from("user_likes")
+            .select("track_id")
+            .eq("user_email", email),
+        ]);
+
+        if (usersRes.data) {
+          setAllowedUsers(usersRes.data);
+          try {
+            localStorage.setItem(
+              CACHED_USERS_STORAGE_KEY,
+              JSON.stringify(usersRes.data)
+            );
+          } catch {
+            // Игнорируем переполнение localStorage
+          }
+          const me = usersRes.data.find(
+            (u) => normalizeEmail(u.email) === email
+          );
+          if (me) {
+            const displayName = getUserDisplayName(me);
+            setSavedUserName(displayName);
+            saveUserSession({ email, name: displayName });
+          }
+        }
+
+        if (tracksRes.error) {
+          setStatusMessage(
+            "Ошибка загрузки базы Supabase (доступны скачанные офлайн-треки): " +
+              tracksRes.error.message
+          );
+          await syncCachedTrackIds();
+          return;
+        }
+
+        const loadedTracks = tracksRes.data || [];
+        setRawTracks(loadedTracks);
+        try {
+          localStorage.setItem(
+            CACHED_TRACKS_STORAGE_KEY,
+            JSON.stringify(loadedTracks)
+          );
+        } catch {
+          // Игнорируем переполнение localStorage
+        }
+
+        let nextLikedList = [];
+        if (!likesRes.error && Array.isArray(likesRes.data)) {
+          setUseUserLikesTable(true);
+          nextLikedList = likesRes.data.map((row) => row.track_id);
+        } else {
+          setUseUserLikesTable(false);
+          nextLikedList = loadedTracks
+            .filter((t) => t.is_liked)
+            .map((t) => t.id);
+        }
+        setLikedIds(new Set(nextLikedList));
+        try {
+          localStorage.setItem(
+            CACHED_LIKES_STORAGE_KEY,
+            JSON.stringify(nextLikedList)
+          );
+        } catch {
+          // Игнорируем переполнение localStorage
+        }
+
+        await syncCachedTrackIds();
+      } catch (err) {
+        await syncCachedTrackIds();
+        setStatusMessage(
+          "Офлайн-режим: список загружен из памяти устройства (" +
+            (err?.message || "нет сети") +
+            ")"
+        );
+      } finally {
+        setIsLoading(false);
+      }
+    },
+    [syncCachedTrackIds]
+  );
+
+  // Проверка email в таблице allowed_users (таймаут 3 секунды)
+  const checkAllowedUser = useCallback(async (email) => {
+    const normalized = normalizeEmail(email);
+    const { data, error } = await withTimeout(
+      supabase.from("allowed_users").select("*"),
+      AUTH_CHECK_TIMEOUT_MS,
+      "AUTH_TIMEOUT"
+    );
+
+    if (error) {
+      throw new Error("Ошибка проверки доступа в Supabase: " + error.message);
+    }
+
+    const list = data || [];
+    const matched = list.find((u) => normalizeEmail(u.email) === normalized);
+    return { list, matched };
+  }, []);
+
+  // Проверка нового входа через токен Google
+  const verifySessionWithToken = useCallback(
+    async (token) => {
+      setAuthStatus("checking");
+      setAuthError("");
+
+      try {
+        const { email, displayName } = await fetchGoogleUserEmail(
+          token,
+          AUTH_CHECK_TIMEOUT_MS
+        );
+        setCurrentUserEmail(email);
+
+        const { list, matched } = await checkAllowedUser(email);
+
+        if (!matched) {
+          setAllowedUsers([]);
+          setAuthStatus("denied");
+          return;
+        }
+
+        const resolvedName = getUserDisplayName(matched) || displayName;
+        saveUserSession({ email, name: resolvedName });
+        setSavedUserName(resolvedName);
+        setAllowedUsers(list);
+        setNeedsDriveReauth(false);
+        setAuthStatus("allowed");
+        await loadLibrary(email);
+      } catch (err) {
+        if (err.message === "AUTH_EXPIRED") {
+          clearTokenOnly();
+          setAccessToken(null);
+          setAuthStatus("unauthenticated");
+          return;
+        }
+        setAuthError(
+          err.message === "AUTH_TIMEOUT"
+            ? "Превышено время проверки доступа (3 сек). Проверь интернет и попробуй снова."
+            : err.message
+        );
+        setAuthStatus("unauthenticated");
+      }
+    },
+    [checkAllowedUser, loadLibrary]
+  );
+
+  // Старт приложения
+  useEffect(() => {
+    let active = true;
+    const session = getSavedSession();
+
+    if (!isValidEmail(session.userEmail)) {
+      setAuthStatus("unauthenticated");
+      return () => {
+        active = false;
+      };
+    }
+
+    loadLibrary(session.userEmail);
+
+    checkAllowedUser(session.userEmail)
+      .then(({ list, matched }) => {
+        if (!active) return;
+        if (!matched) {
+          logoutGoogle(null);
+          setAuthStatus("denied");
+          return;
+        }
+        const resolvedName = getUserDisplayName(matched);
+        setAllowedUsers(list);
+        setSavedUserName(resolvedName);
+        saveUserSession({ email: session.userEmail, name: resolvedName });
+      })
+      .catch(() => {
+        // Офлайн или таймаут: оставляем в плеере для работы локального кэша
+      });
+
+    if (!session.isTokenValid) {
+      refreshTokenSilently(session.userEmail)
+        .then((newToken) => {
+          if (!active) return;
+          setAccessToken(newToken);
+          setNeedsDriveReauth(false);
+        })
+        .catch(() => {
+          if (!active) return;
+          setNeedsDriveReauth(true);
+        });
+    }
+
+    return () => {
+      active = false;
+    };
+  }, [checkAllowedUser, loadLibrary]);
+
+  // Тихое фоновое обновление токена за 2 минуты до истечения
+  useEffect(() => {
+    if (authStatus !== "allowed" || !currentUserEmail) return;
+    const session = getSavedSession();
+    if (!session.isTokenValid || !session.expiresAt) return;
+
+    const refreshDelay = Math.max(
+      10_000,
+      session.expiresAt - Date.now() - 120_000
+    );
+
+    const timer = setTimeout(() => {
+      refreshTokenSilently(currentUserEmail)
+        .then((newToken) => {
+          setAccessToken(newToken);
+          setNeedsDriveReauth(false);
+        })
+        .catch(() => {
+          setNeedsDriveReauth(true);
+        });
+    }, refreshDelay);
+
+    return () => clearTimeout(timer);
+  }, [authStatus, accessToken, currentUserEmail]);
+
+  const handleLogin = async () => {
+    setIsAuthenticating(true);
+    setAuthError("");
+    try {
+      const token = await requestGoogleToken({
+        prompt: "select_account",
+        timeoutMs: 60_000,
+      });
+      setAccessToken(token);
+      await verifySessionWithToken(token);
+    } catch (err) {
+      setAuthError("Не удалось войти через Google: " + err.message);
+      setAuthStatus("unauthenticated");
+    } finally {
+      setIsAuthenticating(false);
+    }
+  };
+
+  const handleReauthDrive = async () => {
+    setIsReauthingDrive(true);
+    setStatusMessage("");
+    try {
+      let token;
+      try {
+        token = await requestGoogleToken({
+          prompt: "",
+          hint: currentUserEmail || "",
+          timeoutMs: 15_000,
+        });
+      } catch {
+        token = await requestGoogleToken({
+          prompt: "select_account",
+          hint: currentUserEmail || "",
+          timeoutMs: 60_000,
+        });
+      }
+      setAccessToken(token);
       setNeedsDriveReauth(false);
-    })
-    .catch(() => {
-      if (!active) return;
-      setNeedsDriveReauth(true);
-    });
-}
+    } catch (err) {
+      setStatusMessage("Не удалось обновить доступ к Диску: " + err.message);
+    } finally {
+      setIsReauthingDrive(false);
+    }
+  };
 
-return () => {
-  active = false;
-};
-
-
-}, [checkAllowedUser, loadLibrary]);
-
-// Тихое фоновое обновление токена за 2 минуты до истечения
-useEffect(() => {
-if (authStatus !== "allowed" || !currentUserEmail) return;
-const session = getSavedSession();
-if (!session.isTokenValid || !session.expiresAt) return;
-
-const refreshDelay = Math.max(
-  10_000,
-  session.expiresAt - Date.now() - 120_000
-);
-
-const timer = setTimeout(() => {
-  refreshTokenSilently(currentUserEmail)
-    .then((newToken) => {
-      setAccessToken(newToken);
-      setNeedsDriveReauth(false);
-    })
-    .catch(() => {
-      setNeedsDriveReauth(true);
-    });
-}, refreshDelay);
-
-return () => clearTimeout(timer);
-
-
-}, [authStatus, accessToken, currentUserEmail]);
-
-const handleLogin = async () => {
-setIsAuthenticating(true);
-setAuthError("");
-try {
-const token = await requestGoogleToken({
-prompt: "select_account",
-timeoutMs: 60_000,
-});
-setAccessToken(token);
-await verifySessionWithToken(token);
-} catch (err) {
-setAuthError("Не удалось войти через Google: " + err.message);
-setAuthStatus("unauthenticated");
-} finally {
-setIsAuthenticating(false);
-}
-};
-
-const handleReauthDrive = async () => {
-setIsReauthingDrive(true);
-setStatusMessage("");
-try {
-let token;
-try {
-token = await requestGoogleToken({
-prompt: "",
-hint: currentUserEmail || "",
-timeoutMs: 15_000,
-});
-} catch {
-token = await requestGoogleToken({
-prompt: "select_account",
-hint: currentUserEmail || "",
-timeoutMs: 60_000,
-});
-}
-setAccessToken(token);
-setNeedsDriveReauth(false);
-} catch (err) {
-setStatusMessage("Не удалось обновить доступ к Диску: " + err.message);
-} finally {
-setIsReauthingDrive(false);
-}
-};
-
-// Закрытие и сброс Web Audio API при выходе
-const teardownAudioGraph = useCallback(() => {
-if (sourceNodeRef.current) {
-try {
-sourceNodeRef.current.disconnect();
-} catch {
-// Игнорируем ошибку отключения
-}
-sourceNodeRef.current = null;
-}
-boundAudioElRef.current = null;
-eqInputNodeRef.current = null;
-makeupGainNodeRef.current = null;
-outputGainNodeRef.current = null;
-
-if (audioCtxRef.current) {
-  try {
-    audioCtxRef.current.close();
-  } catch {
-    // Игнорируем ошибку закрытия AudioContext
-  }
-  audioCtxRef.current = null;
-}
-
-
-}, []);
-
-const handleLogout = () => {
-playRequestIdRef.current += 1;
-isTrackLoadingRef.current = false;
-playPromiseRef.current = null;
-isCorsFallbackRef.current = false;
-currentSourceUrlRef.current = null;
-shuffleHistoryRef.current = [];
-playHistoryRef.current = [];
-setIsMobileMenuOpen(false);
-setIsMobileFriendsOpen(false);
-
-[primaryAudioRef.current, fallbackAudioRef.current].forEach((el) => {
-  if (el) {
-    el.pause();
-    el.removeAttribute("src");
-    el.load();
-  }
-});
-audioRef.current = null;
-teardownAudioGraph();
-
-if (objectUrlRef.current) {
-  URL.revokeObjectURL(objectUrlRef.current);
-  objectUrlRef.current = null;
-}
-
-logoutGoogle(accessToken);
-setAccessToken(null);
-setCurrentUserEmail(null);
-setSavedUserName("");
-setAllowedUsers([]);
-setRawTracks([]);
-setLikedIds(new Set());
-setCurrentTrackId(null);
-setIsPlaying(false);
-setCurrentTime(0);
-setDuration(0);
-setIsLyricsOpen(false);
-setNeedsDriveReauth(false);
-setActiveView({ type: "my" });
-setStatusMessage("");
-setAuthError("");
-setAuthStatus("unauthenticated");
-
-
-};
-
-const tracks = useMemo(() => {
-return rawTracks.map((t) => ({
-...t,
-is_liked: likedIds.has(t.id),
-}));
-}, [rawTracks, likedIds]);
-
-const currentTrack = useMemo(
-() => tracks.find((t) => t.id === currentTrackId) || null,
-[tracks, currentTrackId]
-);
-
-const currentUserName = useMemo(() => {
-const me = allowedUsers.find(
-(u) => normalizeEmail(u.email) === currentUserEmail
-);
-if (me) return getUserDisplayName(me);
-return savedUserName;
-}, [allowedUsers, currentUserEmail, savedUserName]);
-
-const myTracks = useMemo(() => {
-if (!currentUserEmail) return [];
-return tracks.filter(
-(t) => normalizeEmail(t.owner_email) === currentUserEmail
-);
-}, [tracks, currentUserEmail]);
-
-const likedTracks = useMemo(
-() => tracks.filter((t) => t.is_liked),
-[tracks]
-);
-
-const friends = useMemo(() => {
-return allowedUsers
-.filter((u) => {
-const em = normalizeEmail(u.email);
-return em && em !== currentUserEmail;
-})
-.map((u) => {
-const em = normalizeEmail(u.email);
-const count = tracks.filter(
-(t) => normalizeEmail(t.owner_email) === em
-).length;
-return {
-email: em,
-name: getUserDisplayName(u),
-count,
-};
-});
-}, [allowedUsers, currentUserEmail, tracks]);
-
-const visibleTracks = useMemo(() => {
-if (activeView.type === "my") return myTracks;
-if (activeView.type === "liked") return likedTracks;
-if (activeView.type === "friend") {
-return tracks.filter(
-(t) => normalizeEmail(t.owner_email) === activeView.email
-);
-}
-return myTracks;
-}, [activeView, myTracks, likedTracks, tracks]);
-
-useEffect(() => {
-activePlaylistRef.current =
-visibleTracks.length > 0 ? visibleTracks : tracks;
-}, [visibleTracks, tracks]);
-
-const sectionMeta = useMemo(() => {
-if (activeView.type === "friend") {
-return {
-title: "Друзья · " + activeView.name,
-empty: "У пользователя " + activeView.name + " пока нет загруженных треков.",
-};
-}
-if (activeView.type === "liked") {
-return {
-title: null,
-empty:
-"В «Любимом» пока пусто. Нажми на сердце у любого своего трека или трека друга.",
-};
-}
-return {
-title: null,
-empty:
-"В «Моих треках» пока нет музыки. Загрузи треки через Telegram-бота или проверь owner_email в Supabase.",
-};
-}, [activeView]);
-
-// Сброс буфера перемешивания и стека истории при смене вкладки / раздела
-const handleSelectView = useCallback((view) => {
-shuffleHistoryRef.current = [];
-playHistoryRef.current = [];
-setActiveView(view);
-setIsMobileFriendsOpen(false);
-setIsMobileMenuOpen(false);
-}, []);
-
-// Сброс буфера перемешивания и стека истории при включении/выключении Shuffle
-const handleToggleShuffle = useCallback(() => {
-shuffleHistoryRef.current = [];
-playHistoryRef.current = [];
-setShuffle((prev) => !prev);
-}, []);
-
-// Инициализация Web Audio API:
-// primaryAudio -> Эквалайзер «Поп» -> DynamicsCompressorNode -> GainNode (1.25) -> outputGain -> destination
-const ensureAudioGraph = useCallback(() => {
-const audio = primaryAudioRef.current;
-if (!audio) return false;
-
-try {
-  if (!audioCtxRef.current) {
-    const AudioContextClass =
-      window.AudioContext || window.webkitAudioContext;
-    if (!AudioContextClass) return false;
-
-    const ctx = new AudioContextClass();
-
-    // Фиксированный эквалайзер «Поп» (подключается ДО компрессора)
-    const lowShelf = ctx.createBiquadFilter();
-    lowShelf.type = "lowshelf";
-    lowShelf.frequency.value = 100; // ~60–150 Гц
-    lowShelf.gain.value = 3.5; // +3…+4 дБ
-
-    const lowMid = ctx.createBiquadFilter();
-    lowMid.type = "peaking";
-    lowMid.frequency.value = 500; // ~500 Гц
-    lowMid.Q.value = 1.0;
-    lowMid.gain.value = -1.5; // -1.5 дБ
-
-    const highShelf = ctx.createBiquadFilter();
-    highShelf.type = "highshelf";
-    highShelf.frequency.value = 6000; // ~4–12 кГц
-    highShelf.gain.value = 3.5; // +3…+4 дБ
-
-    // Выравнивание громкости: компрессор
-    const compressor = ctx.createDynamicsCompressor();
-    compressor.threshold.value = -24;
-    compressor.knee.value = 30;
-    compressor.ratio.value = 6;
-    compressor.attack.value = 0.003;
-    compressor.release.value = 0.25;
-
-    // Выходное усиление после компрессора (1.25)
-    const makeupGain = ctx.createGain();
-    makeupGain.gain.value = MAKEUP_GAIN_VALUE;
-
-    // Пользовательская громкость и плавное затухание за 4 секунды до конца
-    const outputGain = ctx.createGain();
-    outputGain.gain.value = isMobileViewport() ? 1 : volumeRef.current;
-
-    lowShelf.connect(lowMid);
-    lowMid.connect(highShelf);
-    highShelf.connect(compressor);
-    compressor.connect(makeupGain);
-    makeupGain.connect(outputGain);
-    outputGain.connect(ctx.destination);
-
-    audioCtxRef.current = ctx;
-    eqInputNodeRef.current = lowShelf;
-    makeupGainNodeRef.current = makeupGain;
-    outputGainNodeRef.current = outputGain;
-  }
-
-  if (!sourceNodeRef.current || boundAudioElRef.current !== audio) {
+  // Закрытие и сброс Web Audio API при выходе
+  const teardownAudioGraph = useCallback(() => {
     if (sourceNodeRef.current) {
       try {
         sourceNodeRef.current.disconnect();
       } catch {
-        // Игнорируем ошибку отключения старого узла
+        // Игнорируем ошибку отключения
       }
+      sourceNodeRef.current = null;
     }
-    const source = audioCtxRef.current.createMediaElementSource(audio);
-    source.connect(eqInputNodeRef.current);
-    sourceNodeRef.current = source;
-    boundAudioElRef.current = audio;
-  }
+    boundAudioElRef.current = null;
+    eqInputNodeRef.current = null;
+    makeupGainNodeRef.current = null;
+    outputGainNodeRef.current = null;
 
-  if (audioCtxRef.current.state === "suspended") {
-    audioCtxRef.current.resume().catch(() => {});
-  }
-
-  return true;
-} catch (err) {
-  console.warn(
-    "Web Audio API недоступен, используется обычный <audio>:",
-    err
-  );
-  return false;
-}
-
-
-}, []);
-
-// Плавное затухание за 4 секунды до конца + регулировка громкости
-const applyVolumeWithFade = useCallback(() => {
-const audio = audioRef.current;
-if (!audio) return;
-
-const dur = audio.duration;
-const cur = audio.currentTime;
-let fadeFactor = 1;
-
-if (Number.isFinite(dur) && dur > FADE_OUT_SECONDS * 2) {
-  const remaining = dur - cur;
-  if (remaining <= FADE_OUT_SECONDS) {
-    fadeFactor = Math.max(0, remaining / FADE_OUT_SECONDS);
-  }
-}
-
-const baseVolume = volumeRef.current;
-const targetLinear = Math.max(0, Math.min(1, baseVolume * fadeFactor));
-
-if (
-  !isCorsFallbackRef.current &&
-  audio === primaryAudioRef.current &&
-  outputGainNodeRef.current &&
-  audioCtxRef.current
-) {
-  // Держим входной уровень на 1.0, чтобы компрессор корректно выравнивал громкость
-  audio.muted = false;
-  audio.volume = 1;
-  outputGainNodeRef.current.gain.setTargetAtTime(
-    targetLinear,
-    audioCtxRef.current.currentTime,
-    0.04
-  );
-  return;
-}
-
-// Резервный нативный <audio> (CORS fallback)
-audio.muted = baseVolume === 0;
-audio.volume = targetLinear;
-
-
-}, []);
-
-useEffect(() => {
-applyVolumeWithFade();
-}, [volume, applyVolumeWithFade]);
-
-// Синхронизация начальной ссылки audioRef и громкости после входа
-useEffect(() => {
-if (authStatus !== "allowed") return;
-if (!audioRef.current && primaryAudioRef.current) {
-audioRef.current = primaryAudioRef.current;
-}
-
-if (isMobileViewport()) {
-  volumeRef.current = 1;
-  setVolume(1);
-}
-
-applyVolumeWithFade();
-
-
-}, [authStatus, applyVolumeWithFade]);
-
-const handleToggleMute = useCallback(() => {
-const shouldUnmute = isMobileViewport()
-? volumeRef.current < 1
-: volumeRef.current === 0;
-const nextVolume = shouldUnmute ? 1 : 0;
-
-volumeRef.current = nextVolume;
-setVolume(nextVolume);
-
-if (
-  !isCorsFallbackRef.current &&
-  outputGainNodeRef.current &&
-  audioCtxRef.current
-) {
-  const now = audioCtxRef.current.currentTime;
-  outputGainNodeRef.current.gain.cancelScheduledValues(now);
-  outputGainNodeRef.current.gain.setValueAtTime(nextVolume, now);
-} else if (audioRef.current) {
-  audioRef.current.muted = nextVolume === 0;
-  audioRef.current.volume = nextVolume;
-}
-
-
-}, []);
-
-// Запись трека в стек истории («Назад») и 70%-ный буфер перемешивания
-const recordTrackHistory = useCallback((trackId, { fromHistory = false } = {}) => {
-if (!trackId) return;
-
-if (!fromHistory) {
-  const stack = playHistoryRef.current;
-  if (stack[stack.length - 1] !== trackId) {
-    stack.push(trackId);
-    if (stack.length > 500) {
-      playHistoryRef.current = stack.slice(-500);
+    if (audioCtxRef.current) {
+      try {
+        audioCtxRef.current.close();
+      } catch {
+        // Игнорируем ошибку закрытия AudioContext
+      }
+      audioCtxRef.current = null;
     }
-  }
-}
+  }, []);
 
-if (shuffleRef.current) {
-  const activePlaylist = activePlaylistRef.current;
-  const maxSize = getMaxShuffleBufferSize(activePlaylist.length);
-  const nextBuf = shuffleHistoryRef.current.filter((id) => id !== trackId);
-  nextBuf.push(trackId);
-  shuffleHistoryRef.current = nextBuf.slice(-maxSize);
-}
+  const handleLogout = () => {
+    playRequestIdRef.current += 1;
+    isTrackLoadingRef.current = false;
+    playPromiseRef.current = null;
+    isCorsFallbackRef.current = false;
+    currentSourceUrlRef.current = null;
+    shuffleHistoryRef.current = [];
+    playHistoryRef.current = [];
+    setIsMobileMenuOpen(false);
+    setIsMobileFriendsOpen(false);
 
+    [primaryAudioRef.current, fallbackAudioRef.current].forEach((el) => {
+      if (el) {
+        el.pause();
+        el.removeAttribute("src");
+        el.load();
+      }
+    });
+    audioRef.current = null;
+    teardownAudioGraph();
 
-}, []);
-
-// Безопасный CORS-fallback: отключает Web Audio и перезапускает трек на чистом  без crossOrigin
-const activateCorsFallback = useCallback(
-async (sourceUrl, requestId) => {
-const fallbackAudio = fallbackAudioRef.current;
-const primaryAudio = primaryAudioRef.current;
-if (!fallbackAudio || !sourceUrl) return;
-if (isCorsFallbackRef.current) return;
-if (requestId !== playRequestIdRef.current) return;
-
-  console.warn(
-    "Ошибка загрузки аудио с crossOrigin/Web Audio (CORS) — переключаюсь на обычный <audio> без crossOrigin."
-  );
-
-  isCorsFallbackRef.current = true;
-  audioRef.current = fallbackAudio;
-
-  // Очищаем основной элемент, чтобы он не дублировал события и не шумел
-  if (primaryAudio) {
-    primaryAudio.pause();
-    primaryAudio.removeAttribute("src");
-    primaryAudio.load();
-  }
-
-  const effectiveVolume = isMobileViewport() ? 1 : volumeRef.current;
-  fallbackAudio.src = sourceUrl;
-  fallbackAudio.muted = effectiveVolume === 0;
-  fallbackAudio.volume = effectiveVolume;
-
-  try {
-    const playPromise = fallbackAudio.play();
-    playPromiseRef.current = playPromise;
-    if (playPromise !== undefined) {
-      await playPromise;
+    if (objectUrlRef.current) {
+      URL.revokeObjectURL(objectUrlRef.current);
+      objectUrlRef.current = null;
     }
-    if (requestId === playRequestIdRef.current) {
-      setIsPlaying(true);
-      setStatusMessage("");
-    }
-  } catch (err) {
-    if (requestId !== playRequestIdRef.current) return;
-    if (err?.name === "AbortError") return;
+
+    localStorage.removeItem(CACHED_TRACKS_STORAGE_KEY);
+    localStorage.removeItem(CACHED_USERS_STORAGE_KEY);
+    localStorage.removeItem(CACHED_LIKES_STORAGE_KEY);
+
+    logoutGoogle(accessToken);
+    setAccessToken(null);
+    setCurrentUserEmail(null);
+    setSavedUserName("");
+    setAllowedUsers([]);
+    setRawTracks([]);
+    setLikedIds(new Set());
+    setDownloadingIds(new Set());
+    setCurrentTrackId(null);
     setIsPlaying(false);
-    setStatusMessage(
-      "Ошибка воспроизведения: " + (err?.message || String(err))
+    setCurrentTime(0);
+    setDuration(0);
+    setIsLyricsOpen(false);
+    setNeedsDriveReauth(false);
+    setActiveView({ type: "my" });
+    setStatusMessage("");
+    setAuthError("");
+    setAuthStatus("unauthenticated");
+  };
+
+  const tracks = useMemo(() => {
+    return rawTracks.map((t) => ({
+      ...t,
+      is_liked: likedIds.has(t.id),
+    }));
+  }, [rawTracks, likedIds]);
+
+  const currentTrack = useMemo(
+    () => tracks.find((t) => t.id === currentTrackId) || null,
+    [tracks, currentTrackId]
+  );
+
+  const currentUserName = useMemo(() => {
+    const me = allowedUsers.find(
+      (u) => normalizeEmail(u.email) === currentUserEmail
     );
-  } finally {
-    if (requestId === playRequestIdRef.current) {
-      playPromiseRef.current = null;
-      isTrackLoadingRef.current = false;
-    }
-  }
-},
-[]
+    if (me) return getUserDisplayName(me);
+    return savedUserName;
+  }, [allowedUsers, currentUserEmail, savedUserName]);
 
+  const myTracks = useMemo(() => {
+    if (!currentUserEmail) return [];
+    return tracks.filter(
+      (t) => normalizeEmail(t.owner_email) === currentUserEmail
+    );
+  }, [tracks, currentUserEmail]);
 
-);
+  const likedTracks = useMemo(
+    () => tracks.filter((t) => t.is_liked),
+    [tracks]
+  );
 
-const loadAudioWithSilentRefresh = useCallback(
-async (fileId) => {
-const session = getSavedSession();
-let token = accessToken || session.accessToken;
+  const friends = useMemo(() => {
+    return allowedUsers
+      .filter((u) => {
+        const em = normalizeEmail(u.email);
+        return em && em !== currentUserEmail;
+      })
+      .map((u) => {
+        const em = normalizeEmail(u.email);
+        const count = tracks.filter(
+          (t) => normalizeEmail(t.owner_email) === em
+        ).length;
+        return {
+          email: em,
+          name: getUserDisplayName(u),
+          count,
+        };
+      });
+  }, [allowedUsers, currentUserEmail, tracks]);
 
-  try {
-    return await getAudioObjectUrl(fileId, token);
-  } catch (err) {
-    if (err.message !== "AUTH_REQUIRED" && err.message !== "AUTH_EXPIRED") {
-      throw err;
-    }
-
-    try {
-      const freshToken = await refreshTokenSilently(currentUserEmail);
-      setAccessToken(freshToken);
-      setNeedsDriveReauth(false);
-      return await getAudioObjectUrl(fileId, freshToken);
-    } catch {
-      setNeedsDriveReauth(true);
-      throw new Error(
-        "Нужно обновить доступ к Google Диску — нажми «Войти» вверху экрана."
+  const visibleTracks = useMemo(() => {
+    if (activeView.type === "my") return myTracks;
+    if (activeView.type === "liked") return likedTracks;
+    if (activeView.type === "friend") {
+      return tracks.filter(
+        (t) => normalizeEmail(t.owner_email) === activeView.email
       );
     }
-  }
-},
-[accessToken, currentUserEmail]
+    return myTracks;
+  }, [activeView, myTracks, likedTracks, tracks]);
 
+  useEffect(() => {
+    activePlaylistRef.current =
+      visibleTracks.length > 0 ? visibleTracks : tracks;
+  }, [visibleTracks, tracks]);
 
-);
+  const sectionMeta = useMemo(() => {
+    if (activeView.type === "friend") {
+      return {
+        title: `Друзья · ${activeView.name}`,
+        empty: `У пользователя ${activeView.name} пока нет загруженных треков.`,
+      };
+    }
+    if (activeView.type === "liked") {
+      return {
+        title: null,
+        empty:
+          "В «Любимом» пока пусто. Нажми на сердце у любого своего трека или трека друга.",
+      };
+    }
+    return {
+      title: null,
+      empty:
+        "В «Моих треках» пока нет музыки. Загрузи треки через Telegram-бота или проверь owner_email в Supabase.",
+    };
+  }, [activeView]);
 
-// Запуск конкретного трека
-const playTrack = useCallback(
-async (track, options = {}) => {
-if (!track) return;
-const primaryAudio = primaryAudioRef.current;
-const fallbackAudio = fallbackAudioRef.current;
-if (!primaryAudio && !fallbackAudio) return;
+  // Сброс буфера перемешивания и стека истории при смене вкладки / раздела
+  const handleSelectView = useCallback((view) => {
+    shuffleHistoryRef.current = [];
+    playHistoryRef.current = [];
+    setActiveView(view);
+    setIsMobileFriendsOpen(false);
+    setIsMobileMenuOpen(false);
+  }, []);
 
-  const requestId = ++playRequestIdRef.current;
-  isTrackLoadingRef.current = true;
-  currentSourceUrlRef.current = null;
-  setCurrentTrackId(track.id);
-  setCurrentTime(0);
-  setDuration(0);
-  setStatusMessage("");
+  // Сброс буфера перемешивания и стека истории при включении/выключении Shuffle
+  const handleToggleShuffle = useCallback(() => {
+    shuffleHistoryRef.current = [];
+    playHistoryRef.current = [];
+    setShuffle((prev) => !prev);
+  }, []);
 
-  recordTrackHistory(track.id, options);
+  // Инициализация Web Audio API:
+  // primaryAudio -> Эквалайзер «Поп» -> DynamicsCompressorNode -> GainNode (1.25) -> outputGain -> destination
+  const ensureAudioGraph = useCallback(() => {
+    const audio = primaryAudioRef.current;
+    if (!audio) return false;
 
-  if (isMobileViewport()) {
-    volumeRef.current = 1;
-    setVolume(1);
-  }
+    try {
+      if (!audioCtxRef.current) {
+        const AudioContextClass =
+          window.AudioContext || window.webkitAudioContext;
+        if (!AudioContextClass) return false;
 
-  // Останавливаем резервный элемент, если прошлый трек играл в fallback-режиме
-  if (fallbackAudio) {
-    fallbackAudio.pause();
-    fallbackAudio.removeAttribute("src");
-    fallbackAudio.load();
-  }
+        const ctx = new AudioContextClass();
 
-  // 1. Синхронно внутри клика инициализируем/возобновляем AudioContext (ctx.resume())
-  // и вызываем только audio.load() без гонки play()/pause()
-  const webAudioReady = ensureAudioGraph();
-  const targetAudio = webAudioReady && primaryAudio ? primaryAudio : fallbackAudio;
-  isCorsFallbackRef.current = !(webAudioReady && primaryAudio);
-  audioRef.current = targetAudio;
+        // Фиксированный эквалайзер «Поп» (подключается ДО компрессора)
+        const lowShelf = ctx.createBiquadFilter();
+        lowShelf.type = "lowshelf";
+        lowShelf.frequency.value = 100; // ~60–150 Гц
+        lowShelf.gain.value = 3.5; // +3…+4 дБ
 
-  const effectiveVolume = isMobileViewport() ? 1 : volumeRef.current;
-  if (isCorsFallbackRef.current) {
-    targetAudio.muted = effectiveVolume === 0;
-    targetAudio.volume = effectiveVolume;
-  } else {
-    targetAudio.muted = false;
-    targetAudio.volume = 1;
-  }
-  targetAudio.load();
+        const lowMid = ctx.createBiquadFilter();
+        lowMid.type = "peaking";
+        lowMid.frequency.value = 500; // ~500 Гц
+        lowMid.Q.value = 1.0;
+        lowMid.gain.value = -1.5; // -1.5 дБ
 
-  try {
-    const url = await loadAudioWithSilentRefresh(track.drive_audio_id);
+        const highShelf = ctx.createBiquadFilter();
+        highShelf.type = "highshelf";
+        highShelf.frequency.value = 6000; // ~4–12 кГц
+        highShelf.gain.value = 3.5; // +3…+4 дБ
 
-    if (requestId !== playRequestIdRef.current) {
-      if (url.startsWith("blob:")) URL.revokeObjectURL(url);
+        // Выравнивание громкости: компрессор
+        const compressor = ctx.createDynamicsCompressor();
+        compressor.threshold.value = -24;
+        compressor.knee.value = 30;
+        compressor.ratio.value = 6;
+        compressor.attack.value = 0.003;
+        compressor.release.value = 0.25;
+
+        // Выходное усиление после компрессора (1.25)
+        const makeupGain = ctx.createGain();
+        makeupGain.gain.value = MAKEUP_GAIN_VALUE;
+
+        // Пользовательская громкость и плавное затухание за 4 секунды до конца
+        const outputGain = ctx.createGain();
+        outputGain.gain.value = isMobileViewport() ? 1 : volumeRef.current;
+
+        lowShelf.connect(lowMid);
+        lowMid.connect(highShelf);
+        highShelf.connect(compressor);
+        compressor.connect(makeupGain);
+        makeupGain.connect(outputGain);
+        outputGain.connect(ctx.destination);
+
+        audioCtxRef.current = ctx;
+        eqInputNodeRef.current = lowShelf;
+        makeupGainNodeRef.current = makeupGain;
+        outputGainNodeRef.current = outputGain;
+      }
+
+      if (!sourceNodeRef.current || boundAudioElRef.current !== audio) {
+        if (sourceNodeRef.current) {
+          try {
+            sourceNodeRef.current.disconnect();
+          } catch {
+            // Игнорируем ошибку отключения старого узла
+          }
+        }
+        const source = audioCtxRef.current.createMediaElementSource(audio);
+        source.connect(eqInputNodeRef.current);
+        sourceNodeRef.current = source;
+        boundAudioElRef.current = audio;
+      }
+
+      if (audioCtxRef.current.state === "suspended") {
+        audioCtxRef.current.resume().catch(() => {});
+      }
+
+      return true;
+    } catch (err) {
+      console.warn(
+        "Web Audio API недоступен, используется обычный <audio>:",
+        err
+      );
+      return false;
+    }
+  }, []);
+
+  // Плавное затухание за 4 секунды до конца + регулировка громкости
+  const applyVolumeWithFade = useCallback(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+
+    const dur = audio.duration;
+    const cur = audio.currentTime;
+    let fadeFactor = 1;
+
+    if (Number.isFinite(dur) && dur > FADE_OUT_SECONDS * 2) {
+      const remaining = dur - cur;
+      if (remaining <= FADE_OUT_SECONDS) {
+        fadeFactor = Math.max(0, remaining / FADE_OUT_SECONDS);
+      }
+    }
+
+    const baseVolume = volumeRef.current;
+    const targetLinear = Math.max(0, Math.min(1, baseVolume * fadeFactor));
+
+    if (
+      !isCorsFallbackRef.current &&
+      audio === primaryAudioRef.current &&
+      outputGainNodeRef.current &&
+      audioCtxRef.current
+    ) {
+      // Держим входной уровень на 1.0, чтобы компрессор корректно выравнивал громкость
+      audio.muted = false;
+      audio.volume = 1;
+      outputGainNodeRef.current.gain.setTargetAtTime(
+        targetLinear,
+        audioCtxRef.current.currentTime,
+        0.04
+      );
       return;
     }
 
-    if (objectUrlRef.current && objectUrlRef.current.startsWith("blob:")) {
-      URL.revokeObjectURL(objectUrlRef.current);
+    // Резервный нативный <audio> (CORS fallback)
+    audio.muted = baseVolume === 0;
+    audio.volume = targetLinear;
+  }, []);
+
+  useEffect(() => {
+    applyVolumeWithFade();
+  }, [volume, applyVolumeWithFade]);
+
+  // Синхронизация начальной ссылки audioRef и громкости после входа
+  useEffect(() => {
+    if (authStatus !== "allowed") return;
+    if (!audioRef.current && primaryAudioRef.current) {
+      audioRef.current = primaryAudioRef.current;
     }
-    objectUrlRef.current = url.startsWith("blob:") ? url : null;
-    currentSourceUrlRef.current = url;
 
     if (isMobileViewport()) {
       volumeRef.current = 1;
       setVolume(1);
     }
 
-    const currentEffectiveVolume = isMobileViewport()
-      ? 1
-      : volumeRef.current;
+    applyVolumeWithFade();
+  }, [authStatus, applyVolumeWithFade]);
 
-    // 2. Подставляем готовый URL, выставляем громкость и запускаем воспроизведение
-    targetAudio.src = url;
+  const handleToggleMute = useCallback(() => {
+    const shouldUnmute = isMobileViewport()
+      ? volumeRef.current < 1
+      : volumeRef.current === 0;
+    const nextVolume = shouldUnmute ? 1 : 0;
+
+    volumeRef.current = nextVolume;
+    setVolume(nextVolume);
+
     if (
       !isCorsFallbackRef.current &&
       outputGainNodeRef.current &&
       audioCtxRef.current
     ) {
-      targetAudio.muted = false;
-      targetAudio.volume = 1;
-      if (audioCtxRef.current.state === "suspended") {
-        await audioCtxRef.current.resume().catch(() => {});
-      }
       const now = audioCtxRef.current.currentTime;
       outputGainNodeRef.current.gain.cancelScheduledValues(now);
-      outputGainNodeRef.current.gain.setValueAtTime(
-        currentEffectiveVolume,
-        now
-      );
-    } else {
-      targetAudio.muted = currentEffectiveVolume === 0;
-      targetAudio.volume = currentEffectiveVolume;
+      outputGainNodeRef.current.gain.setValueAtTime(nextVolume, now);
+    } else if (audioRef.current) {
+      audioRef.current.muted = nextVolume === 0;
+      audioRef.current.volume = nextVolume;
     }
+  }, []);
 
-    const playPromise = targetAudio.play();
-    playPromiseRef.current = playPromise;
+  // Запись трека в стек истории («Назад») и 70%-ный буфер перемешивания
+  const recordTrackHistory = useCallback(
+    (trackId, { fromHistory = false } = {}) => {
+      if (!trackId) return;
 
-    if (playPromise !== undefined) {
-      await playPromise;
-    }
+      if (!fromHistory) {
+        const stack = playHistoryRef.current;
+        if (stack[stack.length - 1] !== trackId) {
+          stack.push(trackId);
+          if (stack.length > 500) {
+            playHistoryRef.current = stack.slice(-500);
+          }
+        }
+      }
 
+      if (shuffleRef.current) {
+        const activePlaylist = activePlaylistRef.current;
+        const maxSize = getMaxShuffleBufferSize(activePlaylist.length);
+        const nextBuf = shuffleHistoryRef.current.filter(
+          (id) => id !== trackId
+        );
+        nextBuf.push(trackId);
+        shuffleHistoryRef.current = nextBuf.slice(-maxSize);
+      }
+    },
+    []
+  );
+
+  // Безопасный CORS-fallback: отключает Web Audio и перезапускает трек на чистом <audio> без crossOrigin
+  const activateCorsFallback = useCallback(async (sourceUrl, requestId) => {
+    const fallbackAudio = fallbackAudioRef.current;
+    const primaryAudio = primaryAudioRef.current;
+    if (!fallbackAudio || !sourceUrl) return;
+    if (isCorsFallbackRef.current) return;
     if (requestId !== playRequestIdRef.current) return;
 
-    setIsPlaying(true);
-    setCachedIds((prev) => new Set(prev).add(track.drive_audio_id));
-  } catch (err) {
-    if (requestId !== playRequestIdRef.current) return;
-    if (err?.name === "AbortError") return;
-
-    // Если возникла ошибка загрузки/CORS при использовании primaryAudio с crossOrigin —
-    // автоматически переключаемся на обычный <audio> без crossOrigin
-    if (
-      !isCorsFallbackRef.current &&
-      currentSourceUrlRef.current &&
-      (err?.name === "NotSupportedError" || primaryAudio?.error)
-    ) {
-      await activateCorsFallback(currentSourceUrlRef.current, requestId);
-      return;
-    }
-
-    setIsPlaying(false);
-    setStatusMessage(
-      "Ошибка воспроизведения: " + (err?.message || String(err))
+    console.warn(
+      "Ошибка загрузки аудио с crossOrigin/Web Audio (CORS) — переключаюсь на обычный <audio> без crossOrigin."
     );
-  } finally {
-    if (requestId === playRequestIdRef.current) {
-      playPromiseRef.current = null;
-      isTrackLoadingRef.current = false;
+
+    isCorsFallbackRef.current = true;
+    audioRef.current = fallbackAudio;
+
+    if (primaryAudio) {
+      primaryAudio.pause();
+      primaryAudio.removeAttribute("src");
+      primaryAudio.load();
     }
-  }
-},
-[
-  ensureAudioGraph,
-  loadAudioWithSilentRefresh,
-  recordTrackHistory,
-  activateCorsFallback,
-]
 
+    const effectiveVolume = isMobileViewport() ? 1 : volumeRef.current;
+    fallbackAudio.src = sourceUrl;
+    fallbackAudio.muted = effectiveVolume === 0;
+    fallbackAudio.volume = effectiveVolume;
 
-);
-
-const handleSelectTrack = (track) => {
-if (
-currentTrack?.id === track.id &&
-currentSourceUrlRef.current &&
-!isTrackLoadingRef.current
-) {
-setIsLyricsOpen(true);
-return;
-}
-playTrack(track);
-};
-
-const handleTogglePlay = useCallback(async () => {
-const audio = audioRef.current || primaryAudioRef.current;
-if (!audio || !currentTrack) return;
-
-if (isTrackLoadingRef.current) return;
-
-if (!currentSourceUrlRef.current) {
-  playTrack(currentTrack);
-  return;
-}
-
-if (isMobileViewport() && volumeRef.current === 0) {
-  volumeRef.current = 1;
-  setVolume(1);
-}
-
-// При клике Play обязательно возобновляем AudioContext, если активна Web Audio цепочка
-if (!isCorsFallbackRef.current && audio === primaryAudioRef.current) {
-  ensureAudioGraph();
-  if (audioCtxRef.current?.state === "suspended") {
-    audioCtxRef.current.resume().catch(() => {});
-  }
-}
-
-applyVolumeWithFade();
-
-if (audio.paused) {
-  try {
-    const playPromise = audio.play();
-    playPromiseRef.current = playPromise;
-    if (playPromise !== undefined) {
-      await playPromise;
-    }
-    setIsPlaying(true);
-  } catch (err) {
-    if (err?.name !== "AbortError") {
+    try {
+      const playPromise = fallbackAudio.play();
+      playPromiseRef.current = playPromise;
+      if (playPromise !== undefined) {
+        await playPromise;
+      }
+      if (requestId === playRequestIdRef.current) {
+        setIsPlaying(true);
+        setStatusMessage("");
+      }
+    } catch (err) {
+      if (requestId !== playRequestIdRef.current) return;
+      if (err?.name === "AbortError") return;
+      setIsPlaying(false);
       setStatusMessage(
         "Ошибка воспроизведения: " + (err?.message || String(err))
       );
+    } finally {
+      if (requestId === playRequestIdRef.current) {
+        playPromiseRef.current = null;
+        isTrackLoadingRef.current = false;
+      }
     }
-  } finally {
-    playPromiseRef.current = null;
-  }
-} else {
-  if (playPromiseRef.current) {
-    try {
-      await playPromiseRef.current;
-    } catch {
-      // Игнорируем отменённый play()
-    }
-  }
-  if (!isTrackLoadingRef.current) {
-    audio.pause();
-    setIsPlaying(false);
-  }
-}
+  }, []);
 
+  /**
+   * Загрузка аудио для воспроизведения:
+   * 1. Сначала мгновенно проверяем IndexedDB (getCachedAudio) — работает полностью офлайн.
+   * 2. Если трека нет в IndexedDB — загружаем с Google Диска с тихим обновлением токена при 401.
+   */
+  const loadAudioWithSilentRefresh = useCallback(
+    async (track) => {
+      const trackIdStr = String(track.id);
 
-}, [currentTrack, ensureAudioGraph, applyVolumeWithFade, playTrack]);
+      // Шаг 1: мгновенное локальное воспроизведение из IndexedDB без интернета и Google Диска
+      const localBlob = await getCachedAudio(trackIdStr);
+      if (localBlob) {
+        return URL.createObjectURL(localBlob);
+      }
 
-// Следующий трек (с умным Shuffle и 70%-ным буфером истории)
-const handleNext = useCallback(() => {
-const activePlaylist = visibleTracks.length > 0 ? visibleTracks : tracks;
-if (activePlaylist.length === 0) return;
+      // Шаг 2: загрузка с Google Диска
+      const session = getSavedSession();
+      let token = accessToken || session.accessToken;
 
-if (repeatMode === "one" && currentTrack) {
-  playTrack(currentTrack, { fromHistory: true });
-  return;
-}
+      try {
+        return await getAudioObjectUrl(trackIdStr, track.drive_audio_id, token);
+      } catch (err) {
+        if (err.message !== "AUTH_REQUIRED" && err.message !== "AUTH_EXPIRED") {
+          throw err;
+        }
 
-if (shuffle) {
-  if (activePlaylist.length === 1) {
-    if (repeatMode !== "off") {
-      playTrack(activePlaylist[0], { fromHistory: true });
-    } else {
-      setIsPlaying(false);
-    }
-    return;
-  }
-
-  // Если стек истории пуст (например, сразу после включения Shuffle),
-  // сохраняем текущий трек в историю, чтобы кнопка «Назад» смогла к нему вернуться
-  if (
-    playHistoryRef.current.length === 0 &&
-    currentTrack &&
-    activePlaylist.some((t) => t.id === currentTrack.id)
-  ) {
-    playHistoryRef.current.push(currentTrack.id);
-  }
-
-  const maxBufferSize = getMaxShuffleBufferSize(activePlaylist.length);
-  const playlistIdSet = new Set(activePlaylist.map((t) => t.id));
-
-  // Убираем устаревшие ID и ограничиваем буфер до 70% от текущего плейлиста
-  let recentIds = shuffleHistoryRef.current.filter((id) =>
-    playlistIdSet.has(id)
-  );
-  if (currentTrack && playlistIdSet.has(currentTrack.id)) {
-    recentIds = recentIds.filter((id) => id !== currentTrack.id);
-    recentIds.push(currentTrack.id);
-  }
-  if (recentIds.length > maxBufferSize) {
-    recentIds = recentIds.slice(-maxBufferSize);
-  }
-  shuffleHistoryRef.current = recentIds;
-
-  const historySet = new Set(recentIds);
-  let candidates = activePlaylist.filter(
-    (t) => !historySet.has(t.id) && t.id !== currentTrack?.id
+        try {
+          const freshToken = await refreshTokenSilently(currentUserEmail);
+          setAccessToken(freshToken);
+          setNeedsDriveReauth(false);
+          return await getAudioObjectUrl(
+            trackIdStr,
+            track.drive_audio_id,
+            freshToken
+          );
+        } catch {
+          setNeedsDriveReauth(true);
+          throw new Error(
+            "Нужно обновить доступ к Google Диску — нажми «Войти» вверху экрана."
+          );
+        }
+      }
+    },
+    [accessToken, currentUserEmail]
   );
 
-  // Когда все доступные треки побывали в буфере — очищаем буфер,
-  // но оставляем в нём последний сыгранный трек, чтобы он не повторился дважды подряд
-  if (candidates.length === 0) {
-    shuffleHistoryRef.current = currentTrack ? [currentTrack.id] : [];
-    candidates = activePlaylist.filter((t) => t.id !== currentTrack?.id);
-  }
+  /**
+   * Кнопка скачивания/удаления трека в постоянное хранилище IndexedDB (стиль Яндекс Музыки).
+   */
+  const handleToggleDownload = useCallback(
+    async (track) => {
+      if (!track) return;
+      const trackIdStr = String(track.id);
 
-  if (candidates.length === 0) {
-    candidates = activePlaylist;
-  }
+      if (downloadingIds.has(trackIdStr)) return;
 
-  const nextTrack =
-    candidates[Math.floor(Math.random() * candidates.length)];
-  playTrack(nextTrack);
-  return;
-}
+      // Повторный клик по зелёной иконке удаляет трек из IndexedDB
+      if (cachedIds.has(trackIdStr)) {
+        try {
+          await removeCachedAudio(trackIdStr);
+          setCachedIds((prev) => {
+            const next = new Set(prev);
+            next.delete(trackIdStr);
+            return next;
+          });
+        } catch (err) {
+          setStatusMessage(
+            "Не удалось удалить трек из кэша: " + (err?.message || String(err))
+          );
+        }
+        return;
+      }
 
-const curIdx = activePlaylist.findIndex((t) => t.id === currentTrack?.id);
-const nextIdx = curIdx + 1;
-if (nextIdx < activePlaylist.length) {
-  playTrack(activePlaylist[nextIdx]);
-} else if (repeatMode === "all") {
-  playTrack(activePlaylist[0]);
-} else {
-  setIsPlaying(false);
-}
+      // Скачивание трека в IndexedDB
+      setDownloadingIds((prev) => new Set(prev).add(trackIdStr));
+      setStatusMessage("");
 
+      try {
+        await requestPersistentStorage();
 
-}, [visibleTracks, tracks, repeatMode, shuffle, currentTrack, playTrack]);
+        const session = getSavedSession();
+        let token = accessToken || session.accessToken;
 
-// Предыдущий трек (в режиме Shuffle возвращает реально предыдущий трек из playHistoryRef)
-const handlePrev = useCallback(() => {
-const audio = audioRef.current;
-if (audio && audio.currentTime > 3) {
-audio.currentTime = 0;
-applyVolumeWithFade();
-return;
-}
+        try {
+          await downloadAndCacheAudio(trackIdStr, track.drive_audio_id, token);
+        } catch (err) {
+          if (
+            err.message !== "AUTH_REQUIRED" &&
+            err.message !== "AUTH_EXPIRED"
+          ) {
+            throw err;
+          }
 
-const activePlaylist = visibleTracks.length > 0 ? visibleTracks : tracks;
-if (activePlaylist.length === 0) return;
+          try {
+            const freshToken = await refreshTokenSilently(currentUserEmail);
+            setAccessToken(freshToken);
+            setNeedsDriveReauth(false);
+            await downloadAndCacheAudio(
+              trackIdStr,
+              track.drive_audio_id,
+              freshToken
+            );
+          } catch {
+            setNeedsDriveReauth(true);
+            throw new Error(
+              "Нужно обновить доступ к Google Диску для скачивания трека."
+            );
+          }
+        }
 
-if (shuffle) {
-  const stack = playHistoryRef.current;
+        setCachedIds((prev) => new Set(prev).add(trackIdStr));
+      } catch (err) {
+        setStatusMessage(
+          "Ошибка скачивания трека: " + (err?.message || String(err))
+        );
+      } finally {
+        setDownloadingIds((prev) => {
+          const next = new Set(prev);
+          next.delete(trackIdStr);
+          return next;
+        });
+      }
+    },
+    [accessToken, cachedIds, currentUserEmail, downloadingIds]
+  );
 
-  // Снимаем текущий играющий трек с вершины стека
-  while (stack.length > 0 && stack[stack.length - 1] === currentTrack?.id) {
-    stack.pop();
-  }
+  // Запуск конкретного трека
+  const playTrack = useCallback(
+    async (track, options = {}) => {
+      if (!track) return;
+      const primaryAudio = primaryAudioRef.current;
+      const fallbackAudio = fallbackAudioRef.current;
+      if (!primaryAudio && !fallbackAudio) return;
 
-  // Ищем реально предыдущий сыгранный трек
-  let prevTrack = null;
-  while (stack.length > 0 && !prevTrack) {
-    const prevId = stack.pop();
-    if (prevId === currentTrack?.id) continue;
-    prevTrack =
-      activePlaylist.find((t) => t.id === prevId) ||
-      tracks.find((t) => t.id === prevId) ||
-      null;
-  }
+      const requestId = ++playRequestIdRef.current;
+      isTrackLoadingRef.current = true;
+      currentSourceUrlRef.current = null;
+      setCurrentTrackId(track.id);
+      setCurrentTime(0);
+      setDuration(0);
+      setStatusMessage("");
 
-  if (prevTrack) {
-    stack.push(prevTrack.id);
-    playTrack(prevTrack, { fromHistory: true });
-    return;
-  }
+      recordTrackHistory(track.id, options);
 
-  // Если стек истории пуст — начинаем текущий трек сначала
-  if (currentTrack) {
-    stack.push(currentTrack.id);
-  }
-  if (audio) {
-    audio.currentTime = 0;
-    applyVolumeWithFade();
-  }
-  return;
-}
+      if (isMobileViewport()) {
+        volumeRef.current = 1;
+        setVolume(1);
+      }
 
-const curIdx = activePlaylist.findIndex((t) => t.id === currentTrack?.id);
-const prevIdx = curIdx <= 0 ? activePlaylist.length - 1 : curIdx - 1;
-playTrack(activePlaylist[prevIdx]);
+      // Останавливаем резервный элемент, если прошлый трек играл в fallback-режиме
+      if (fallbackAudio) {
+        fallbackAudio.pause();
+        fallbackAudio.removeAttribute("src");
+        fallbackAudio.load();
+      }
 
+      // 1. Синхронно внутри клика инициализируем/возобновляем AudioContext (ctx.resume())
+      // и вызываем только audio.load() без гонки play()/pause()
+      const webAudioReady = ensureAudioGraph();
+      const targetAudio =
+        webAudioReady && primaryAudio ? primaryAudio : fallbackAudio;
+      isCorsFallbackRef.current = !(webAudioReady && primaryAudio);
+      audioRef.current = targetAudio;
 
-}, [
-visibleTracks,
-tracks,
-shuffle,
-currentTrack,
-playTrack,
-applyVolumeWithFade,
-]);
+      const effectiveVolume = isMobileViewport() ? 1 : volumeRef.current;
+      if (isCorsFallbackRef.current) {
+        targetAudio.muted = effectiveVolume === 0;
+        targetAudio.volume = effectiveVolume;
+      } else {
+        targetAudio.muted = false;
+        targetAudio.volume = 1;
+      }
+      targetAudio.load();
 
-const handleSeek = useCallback(
-(time) => {
-const audio = audioRef.current;
-if (!audio || isTrackLoadingRef.current) return;
-audio.currentTime = time;
-setCurrentTime(time);
-applyVolumeWithFade();
-},
-[applyVolumeWithFade]
-);
+      try {
+        const url = await loadAudioWithSilentRefresh(track);
 
-const handleToggleLike = async (track) => {
-const nextLiked = !likedIds.has(track.id);
+        if (requestId !== playRequestIdRef.current) {
+          if (url.startsWith("blob:")) URL.revokeObjectURL(url);
+          return;
+        }
 
-setLikedIds((prev) => {
-  const next = new Set(prev);
-  if (nextLiked) next.add(track.id);
-  else next.delete(track.id);
-  return next;
-});
+        if (objectUrlRef.current && objectUrlRef.current.startsWith("blob:")) {
+          URL.revokeObjectURL(objectUrlRef.current);
+        }
+        objectUrlRef.current = url.startsWith("blob:") ? url : null;
+        currentSourceUrlRef.current = url;
 
-let error = null;
-if (useUserLikesTable && currentUserEmail) {
-  if (nextLiked) {
-    const res = await supabase.from("user_likes").upsert(
-      { user_email: currentUserEmail, track_id: track.id },
-      { onConflict: "user_email,track_id" }
-    );
-    error = res.error;
-  } else {
-    const res = await supabase
-      .from("user_likes")
-      .delete()
-      .eq("user_email", currentUserEmail)
-      .eq("track_id", track.id);
-    error = res.error;
-  }
-} else {
-  const res = await supabase
-    .from("tracks")
-    .update({ is_liked: nextLiked })
-    .eq("id", track.id);
-  error = res.error;
-}
+        if (isMobileViewport()) {
+          volumeRef.current = 1;
+          setVolume(1);
+        }
 
-if (error) {
-  setStatusMessage("Не удалось сохранить лайк: " + error.message);
-  loadLibrary(currentUserEmail);
-}
+        const currentEffectiveVolume = isMobileViewport()
+          ? 1
+          : volumeRef.current;
 
+        // 2. Подставляем готовый URL, выставляем громкость и запускаем воспроизведение
+        targetAudio.src = url;
+        if (
+          !isCorsFallbackRef.current &&
+          outputGainNodeRef.current &&
+          audioCtxRef.current
+        ) {
+          targetAudio.muted = false;
+          targetAudio.volume = 1;
+          if (audioCtxRef.current.state === "suspended") {
+            await audioCtxRef.current.resume().catch(() => {});
+          }
+          const now = audioCtxRef.current.currentTime;
+          outputGainNodeRef.current.gain.cancelScheduledValues(now);
+          outputGainNodeRef.current.gain.setValueAtTime(
+            currentEffectiveVolume,
+            now
+          );
+        } else {
+          targetAudio.muted = currentEffectiveVolume === 0;
+          targetAudio.volume = currentEffectiveVolume;
+        }
 
-};
+        const playPromise = targetAudio.play();
+        playPromiseRef.current = playPromise;
 
-const handleLyricsLoaded = (trackId, lyrics) => {
-setRawTracks((prev) =>
-prev.map((t) => (t.id === trackId ? { ...t, lyrics } : t))
-);
-};
+        if (playPromise !== undefined) {
+          await playPromise;
+        }
 
-const cycleRepeat = () => {
-setRepeatMode((prev) =>
-prev === "off" ? "all" : prev === "all" ? "one" : "off"
-);
-};
+        if (requestId !== playRequestIdRef.current) return;
 
-// Media Session API (экран блокировки Android и мультимедийные клавиши Windows 10)
-useEffect(() => {
-if (
-authStatus !== "allowed" ||
-!("mediaSession" in navigator) ||
-!currentTrack
-) {
-return;
-}
+        setIsPlaying(true);
+      } catch (err) {
+        if (requestId !== playRequestIdRef.current) return;
+        if (err?.name === "AbortError") return;
 
-let active = true;
-const updateMetadata = async () => {
-  let artwork = [];
-  if (currentTrack.drive_cover_id) {
-    const coverUrl = await getCoverObjectUrl(
-      currentTrack.drive_cover_id,
-      accessToken
-    );
-    if (active && coverUrl) {
-      artwork = [
-        { src: coverUrl, sizes: "192x192", type: "image/jpeg" },
-        { src: coverUrl, sizes: "512x512", type: "image/jpeg" },
-      ];
-    }
-  }
-  if (!active) return;
+        // Если возникла ошибка загрузки/CORS при использовании primaryAudio с crossOrigin —
+        // автоматически переключаемся на обычный <audio> без crossOrigin
+        if (
+          !isCorsFallbackRef.current &&
+          currentSourceUrlRef.current &&
+          (err?.name === "NotSupportedError" || primaryAudio?.error)
+        ) {
+          await activateCorsFallback(currentSourceUrlRef.current, requestId);
+          return;
+        }
 
-  navigator.mediaSession.metadata = new MediaMetadata({
-    title: currentTrack.title,
-    artist: currentTrack.artist,
-    album: "MyMusicPlayer",
-    artwork,
-  });
-};
+        setIsPlaying(false);
+        setStatusMessage(
+          "Ошибка воспроизведения: " + (err?.message || String(err))
+        );
+      } finally {
+        if (requestId === playRequestIdRef.current) {
+          playPromiseRef.current = null;
+          isTrackLoadingRef.current = false;
+        }
+      }
+    },
+    [
+      ensureAudioGraph,
+      loadAudioWithSilentRefresh,
+      recordTrackHistory,
+      activateCorsFallback,
+    ]
+  );
 
-updateMetadata();
-
-const setHandler = (action, fn) => {
-  try {
-    navigator.mediaSession.setActionHandler(action, fn);
-  } catch {
-    // Игнорируем неподдерживаемые действия
-  }
-};
-
-setHandler("play", () => handleTogglePlay());
-setHandler("pause", () => handleTogglePlay());
-setHandler("previoustrack", () => handlePrev());
-setHandler("nexttrack", () => handleNext());
-setHandler("seekto", (details) => {
-  if (details.seekTime !== undefined) handleSeek(details.seekTime);
-});
-
-return () => {
-  active = false;
-};
-
-
-}, [
-authStatus,
-currentTrack,
-accessToken,
-handleTogglePlay,
-handlePrev,
-handleNext,
-handleSeek,
-]);
-
-useEffect(() => {
-if (authStatus === "allowed" && "mediaSession" in navigator) {
-navigator.mediaSession.playbackState = isPlaying ? "playing" : "paused";
-}
-}, [authStatus, isPlaying]);
-
-useEffect(() => {
-if (
-authStatus === "allowed" &&
-"mediaSession" in navigator &&
-"setPositionState" in navigator.mediaSession &&
-Number.isFinite(duration) &&
-duration > 0
-) {
-try {
-navigator.mediaSession.setPositionState({
-duration,
-playbackRate: 1,
-position: Math.max(0, Math.min(currentTime, duration)),
-});
-} catch {
-// Игнорируем расхождения при смене трека
-}
-}
-}, [authStatus, currentTime, duration]);
-
-// События обоих  элементов (обрабатываем только активный) + защита от CORS
-useEffect(() => {
-const elements = [primaryAudioRef.current, fallbackAudioRef.current].filter(
-Boolean
-);
-if (elements.length === 0) return;
-
-const cleanups = elements.map((el) => {
-  const onTimeUpdate = () => {
-    if (el !== audioRef.current) return;
-    setCurrentTime(el.currentTime);
-    applyVolumeWithFade();
-  };
-  const onLoadedMetadata = () => {
-    if (el !== audioRef.current) return;
-    setDuration(el.duration || 0);
-  };
-  const onEnded = () => {
-    if (el !== audioRef.current) return;
-    if (!isTrackLoadingRef.current) {
-      handleNext();
-    }
-  };
-  const onPlay = () => {
-    if (el !== audioRef.current) return;
-    setIsPlaying(true);
-  };
-  const onPause = () => {
-    if (el !== audioRef.current) return;
-    setIsPlaying(false);
-  };
-  const onError = () => {
-    if (el !== audioRef.current) return;
-    if (!currentSourceUrlRef.current) return;
-
-    // Автоматический CORS-fallback при ошибке загрузки на primaryAudio с crossOrigin="anonymous"
+  const handleSelectTrack = (track) => {
     if (
-      el === primaryAudioRef.current &&
-      !isCorsFallbackRef.current
+      currentTrack?.id === track.id &&
+      currentSourceUrlRef.current &&
+      !isTrackLoadingRef.current
     ) {
-      activateCorsFallback(
-        currentSourceUrlRef.current,
-        playRequestIdRef.current
-      );
+      setIsLyricsOpen(true);
+      return;
+    }
+    playTrack(track);
+  };
+
+  const handleTogglePlay = useCallback(async () => {
+    const audio = audioRef.current || primaryAudioRef.current;
+    if (!audio || !currentTrack) return;
+
+    if (isTrackLoadingRef.current) return;
+
+    if (!currentSourceUrlRef.current) {
+      playTrack(currentTrack);
       return;
     }
 
-    setIsPlaying(false);
-    setStatusMessage("Не удалось загрузить аудиофайл для воспроизведения.");
+    if (isMobileViewport() && volumeRef.current === 0) {
+      volumeRef.current = 1;
+      setVolume(1);
+    }
+
+    // При клике Play обязательно возобновляем AudioContext, если активна Web Audio цепочка
+    if (!isCorsFallbackRef.current && audio === primaryAudioRef.current) {
+      ensureAudioGraph();
+      if (audioCtxRef.current?.state === "suspended") {
+        audioCtxRef.current.resume().catch(() => {});
+      }
+    }
+
+    applyVolumeWithFade();
+
+    if (audio.paused) {
+      try {
+        const playPromise = audio.play();
+        playPromiseRef.current = playPromise;
+        if (playPromise !== undefined) {
+          await playPromise;
+        }
+        setIsPlaying(true);
+      } catch (err) {
+        if (err?.name !== "AbortError") {
+          setStatusMessage(
+            "Ошибка воспроизведения: " + (err?.message || String(err))
+          );
+        }
+      } finally {
+        playPromiseRef.current = null;
+      }
+    } else {
+      if (playPromiseRef.current) {
+        try {
+          await playPromiseRef.current;
+        } catch {
+          // Игнорируем отменённый play()
+        }
+      }
+      if (!isTrackLoadingRef.current) {
+        audio.pause();
+        setIsPlaying(false);
+      }
+    }
+  }, [currentTrack, ensureAudioGraph, applyVolumeWithFade, playTrack]);
+
+  // Следующий трек (с умным Shuffle и 70%-ным буфером истории)
+  const handleNext = useCallback(() => {
+    const activePlaylist = visibleTracks.length > 0 ? visibleTracks : tracks;
+    if (activePlaylist.length === 0) return;
+
+    if (repeatMode === "one" && currentTrack) {
+      playTrack(currentTrack, { fromHistory: true });
+      return;
+    }
+
+    if (shuffle) {
+      if (activePlaylist.length === 1) {
+        if (repeatMode !== "off") {
+          playTrack(activePlaylist[0], { fromHistory: true });
+        } else {
+          setIsPlaying(false);
+        }
+        return;
+      }
+
+      if (
+        playHistoryRef.current.length === 0 &&
+        currentTrack &&
+        activePlaylist.some((t) => t.id === currentTrack.id)
+      ) {
+        playHistoryRef.current.push(currentTrack.id);
+      }
+
+      const maxBufferSize = getMaxShuffleBufferSize(activePlaylist.length);
+      const playlistIdSet = new Set(activePlaylist.map((t) => t.id));
+
+      let recentIds = shuffleHistoryRef.current.filter((id) =>
+        playlistIdSet.has(id)
+      );
+      if (currentTrack && playlistIdSet.has(currentTrack.id)) {
+        recentIds = recentIds.filter((id) => id !== currentTrack.id);
+        recentIds.push(currentTrack.id);
+      }
+      if (recentIds.length > maxBufferSize) {
+        recentIds = recentIds.slice(-maxBufferSize);
+      }
+      shuffleHistoryRef.current = recentIds;
+
+      const historySet = new Set(recentIds);
+      let candidates = activePlaylist.filter(
+        (t) => !historySet.has(t.id) && t.id !== currentTrack?.id
+      );
+
+      // Когда все доступные треки побывали в буфере — очищаем буфер,
+      // но оставляем в нём последний сыгранный трек, чтобы он не повторился дважды подряд
+      if (candidates.length === 0) {
+        shuffleHistoryRef.current = currentTrack ? [currentTrack.id] : [];
+        candidates = activePlaylist.filter((t) => t.id !== currentTrack?.id);
+      }
+
+      if (candidates.length === 0) {
+        candidates = activePlaylist;
+      }
+
+      const nextTrack =
+        candidates[Math.floor(Math.random() * candidates.length)];
+      playTrack(nextTrack);
+      return;
+    }
+
+    const curIdx = activePlaylist.findIndex((t) => t.id === currentTrack?.id);
+    const nextIdx = curIdx + 1;
+    if (nextIdx < activePlaylist.length) {
+      playTrack(activePlaylist[nextIdx]);
+    } else if (repeatMode === "all") {
+      playTrack(activePlaylist[0]);
+    } else {
+      setIsPlaying(false);
+    }
+  }, [visibleTracks, tracks, repeatMode, shuffle, currentTrack, playTrack]);
+
+  // Предыдущий трек (в режиме Shuffle возвращает реально предыдущий трек из playHistoryRef)
+  const handlePrev = useCallback(() => {
+    const audio = audioRef.current;
+    if (audio && audio.currentTime > 3) {
+      audio.currentTime = 0;
+      applyVolumeWithFade();
+      return;
+    }
+
+    const activePlaylist = visibleTracks.length > 0 ? visibleTracks : tracks;
+    if (activePlaylist.length === 0) return;
+
+    if (shuffle) {
+      const stack = playHistoryRef.current;
+
+      while (stack.length > 0 && stack[stack.length - 1] === currentTrack?.id) {
+        stack.pop();
+      }
+
+      let prevTrack = null;
+      while (stack.length > 0 && !prevTrack) {
+        const prevId = stack.pop();
+        if (prevId === currentTrack?.id) continue;
+        prevTrack =
+          activePlaylist.find((t) => t.id === prevId) ||
+          tracks.find((t) => t.id === prevId) ||
+          null;
+      }
+
+      if (prevTrack) {
+        stack.push(prevTrack.id);
+        playTrack(prevTrack, { fromHistory: true });
+        return;
+      }
+
+      if (currentTrack) {
+        stack.push(currentTrack.id);
+      }
+      if (audio) {
+        audio.currentTime = 0;
+        applyVolumeWithFade();
+      }
+      return;
+    }
+
+    const curIdx = activePlaylist.findIndex((t) => t.id === currentTrack?.id);
+    const prevIdx = curIdx <= 0 ? activePlaylist.length - 1 : curIdx - 1;
+    playTrack(activePlaylist[prevIdx]);
+  }, [
+    visibleTracks,
+    tracks,
+    shuffle,
+    currentTrack,
+    playTrack,
+    applyVolumeWithFade,
+  ]);
+
+  const handleSeek = useCallback(
+    (time) => {
+      const audio = audioRef.current;
+      if (!audio || isTrackLoadingRef.current) return;
+      audio.currentTime = time;
+      setCurrentTime(time);
+      applyVolumeWithFade();
+    },
+    [applyVolumeWithFade]
+  );
+
+  const handleToggleLike = async (track) => {
+    const nextLiked = !likedIds.has(track.id);
+
+    setLikedIds((prev) => {
+      const next = new Set(prev);
+      if (nextLiked) next.add(track.id);
+      else next.delete(track.id);
+      try {
+        localStorage.setItem(
+          CACHED_LIKES_STORAGE_KEY,
+          JSON.stringify([...next])
+        );
+      } catch {
+        // Игнорируем переполнение localStorage
+      }
+      return next;
+    });
+
+    let error = null;
+    if (useUserLikesTable && currentUserEmail) {
+      if (nextLiked) {
+        const res = await supabase.from("user_likes").upsert(
+          { user_email: currentUserEmail, track_id: track.id },
+          { onConflict: "user_email,track_id" }
+        );
+        error = res.error;
+      } else {
+        const res = await supabase
+          .from("user_likes")
+          .delete()
+          .eq("user_email", currentUserEmail)
+          .eq("track_id", track.id);
+        error = res.error;
+      }
+    } else {
+      const res = await supabase
+        .from("tracks")
+        .update({ is_liked: nextLiked })
+        .eq("id", track.id);
+      error = res.error;
+    }
+
+    if (error) {
+      setStatusMessage("Не удалось сохранить лайк: " + error.message);
+      loadLibrary(currentUserEmail);
+    }
   };
 
-  el.addEventListener("timeupdate", onTimeUpdate);
-  el.addEventListener("loadedmetadata", onLoadedMetadata);
-  el.addEventListener("ended", onEnded);
-  el.addEventListener("play", onPlay);
-  el.addEventListener("pause", onPause);
-  el.addEventListener("error", onError);
-
-  return () => {
-    el.removeEventListener("timeupdate", onTimeUpdate);
-    el.removeEventListener("loadedmetadata", onLoadedMetadata);
-    el.removeEventListener("ended", onEnded);
-    el.removeEventListener("play", onPlay);
-    el.removeEventListener("pause", onPause);
-    el.removeEventListener("error", onError);
+  const handleLyricsLoaded = (trackId, lyrics) => {
+    setRawTracks((prev) =>
+      prev.map((t) => (t.id === trackId ? { ...t, lyrics } : t))
+    );
   };
-});
 
-return () => {
-  cleanups.forEach((fn) => fn());
-};
+  const cycleRepeat = () => {
+    setRepeatMode((prev) =>
+      prev === "off" ? "all" : prev === "all" ? "one" : "off"
+    );
+  };
 
+  // Media Session API (экран блокировки Android и мультимедийные клавиши Windows 10)
+  useEffect(() => {
+    if (
+      authStatus !== "allowed" ||
+      !("mediaSession" in navigator) ||
+      !currentTrack
+    ) {
+      return;
+    }
 
-}, [authStatus, handleNext, applyVolumeWithFade, activateCorsFallback]);
+    let active = true;
+    const updateMetadata = async () => {
+      let artwork = [];
+      if (currentTrack.drive_cover_id) {
+        const coverUrl = await getCoverObjectUrl(
+          currentTrack.drive_cover_id,
+          accessToken
+        );
+        if (active && coverUrl) {
+          artwork = [
+            { src: coverUrl, sizes: "192x192", type: "image/jpeg" },
+            { src: coverUrl, sizes: "512x512", type: "image/jpeg" },
+          ];
+        }
+      }
+      if (!active) return;
 
-if (authStatus !== "allowed" || !isValidEmail(currentUserEmail)) {
-return (
-<AuthScreen
-status={authStatus === "allowed" ? "unauthenticated" : authStatus}
-userEmail={currentUserEmail}
-error={authError}
-isAuthenticating={isAuthenticating}
-onLogin={handleLogin}
-onLogout={handleLogout}
-/>
-);
-}
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: currentTrack.title,
+        artist: currentTrack.artist,
+        album: "MyMusicPlayer",
+        artwork,
+      });
+    };
 
-return (
+    updateMetadata();
 
-{/* Основной  для Web Audio API (эквалайзер «Поп» + компрессор) /}
+    const setHandler = (action, fn) => {
+      try {
+        navigator.mediaSession.setActionHandler(action, fn);
+      } catch {
+        // Игнорируем неподдерживаемые действия
+      }
+    };
 
-{/ Резервный  без crossOrigin и Web Audio API для CORS-fallback */}
+    setHandler("play", () => handleTogglePlay());
+    setHandler("pause", () => handleTogglePlay());
+    setHandler("previoustrack", () => handlePrev());
+    setHandler("nexttrack", () => handleNext());
+    setHandler("seekto", (details) => {
+      if (details.seekTime !== undefined) handleSeek(details.seekTime);
+    });
 
+    return () => {
+      active = false;
+    };
+  }, [
+    authStatus,
+    currentTrack,
+    accessToken,
+    handleTogglePlay,
+    handlePrev,
+    handleNext,
+    handleSeek,
+  ]);
 
-  {/* Мобильная верхняя навигация (< 768px): Меню, Друзья, Войти/Выйти + вкладки */}
-  <div className="flex flex-col md:hidden shrink-0 bg-[#181818] border-b border-[#2A2A2A]">
-    {/* Строка 1: ☰ Меню | 👥 Друзья | Войти / Выйти */}
-    <header className="flex items-center justify-between gap-2 px-3 py-2 border-b border-[#2A2A2A]">
-      <div className="flex items-center gap-2 min-w-0">
-        <button
-          type="button"
-          onClick={() => {
-            setIsMobileFriendsOpen(false);
-            setIsMobileMenuOpen(true);
-          }}
-          aria-label="Открыть меню"
-          className="flex items-center gap-1.5 px-2.5 py-1.5 bg-[#0F0F0F] border border-[#2A2A2A] text-xs font-medium text-[#FFFFFF] hover:bg-[#202020] shrink-0"
-        >
-          <Menu size={15} strokeWidth={1.75} />
-          <span>Меню</span>
-        </button>
+  useEffect(() => {
+    if (authStatus === "allowed" && "mediaSession" in navigator) {
+      navigator.mediaSession.playbackState = isPlaying ? "playing" : "paused";
+    }
+  }, [authStatus, isPlaying]);
 
-        <button
-          type="button"
-          onClick={() => {
-            setIsMobileMenuOpen(false);
-            setIsMobileFriendsOpen((prev) => !prev);
-          }}
-          className={`flex items-center gap-1.5 px-2.5 py-1.5 border border-[#2A2A2A] text-xs font-medium transition-colors truncate ${
-            isMobileFriendsOpen || activeView.type === "friend"
-              ? "bg-[#FFFFFF] text-[#0F0F0F]"
-              : "bg-[#0F0F0F] text-[#F5F5F5] hover:bg-[#202020]"
-          }`}
-        >
-          <Users size={14} strokeWidth={1.75} className="shrink-0" />
-          <span className="truncate">
-            {activeView.type === "friend" ? activeView.name : "Друзья"}
-          </span>
-          <span
-            className={`text-[11px] tabular-nums shrink-0 ${
-              isMobileFriendsOpen || activeView.type === "friend"
-                ? "text-[#0F0F0F]/70"
-                : "text-[#8A8A8A]"
-            }`}
-          >
-            {friends.length}
-          </span>
-        </button>
-      </div>
+  useEffect(() => {
+    if (
+      authStatus === "allowed" &&
+      "mediaSession" in navigator &&
+      "setPositionState" in navigator.mediaSession &&
+      Number.isFinite(duration) &&
+      duration > 0
+    ) {
+      try {
+        navigator.mediaSession.setPositionState({
+          duration,
+          playbackRate: 1,
+          position: Math.max(0, Math.min(currentTime, duration)),
+        });
+      } catch {
+        // Игнорируем расхождения при смене трека
+      }
+    }
+  }, [authStatus, currentTime, duration]);
 
-      <div className="flex items-center gap-1.5 shrink-0">
-        {(!accessToken || needsDriveReauth) && (
-          <button
-            type="button"
-            onClick={handleReauthDrive}
-            disabled={isReauthingDrive}
-            className="flex items-center gap-1 px-2.5 py-1.5 bg-[#FFFFFF] text-[#0F0F0F] text-xs font-medium hover:bg-[#E0E0E0] disabled:opacity-50"
-          >
-            <LogIn size={13} strokeWidth={2} />
-            <span>{isReauthingDrive ? "..." : "Войти"}</span>
-          </button>
-        )}
+  // События обоих <audio> элементов (обрабатываем только активный) + защита от CORS
+  useEffect(() => {
+    const elements = [primaryAudioRef.current, fallbackAudioRef.current].filter(
+      Boolean
+    );
+    if (elements.length === 0) return;
 
-        <button
-          type="button"
-          onClick={handleLogout}
-          className="flex items-center gap-1 px-2.5 py-1.5 bg-[#0F0F0F] border border-[#2A2A2A] text-xs font-medium text-[#F5F5F5] hover:bg-[#202020] hover:text-[#FFFFFF]"
-        >
-          <LogOut size={13} strokeWidth={1.75} />
-          <span>Выйти</span>
-        </button>
-      </div>
-    </header>
+    const cleanups = elements.map((el) => {
+      const onTimeUpdate = () => {
+        if (el !== audioRef.current) return;
+        setCurrentTime(el.currentTime);
+        applyVolumeWithFade();
+      };
+      const onLoadedMetadata = () => {
+        if (el !== audioRef.current) return;
+        setDuration(el.duration || 0);
+      };
+      const onEnded = () => {
+        if (el !== audioRef.current) return;
+        if (!isTrackLoadingRef.current) {
+          handleNext();
+        }
+      };
+      const onPlay = () => {
+        if (el !== audioRef.current) return;
+        setIsPlaying(true);
+      };
+      const onPause = () => {
+        if (el !== audioRef.current) return;
+        setIsPlaying(false);
+      };
+      const onError = () => {
+        if (el !== audioRef.current) return;
+        if (!currentSourceUrlRef.current) return;
 
-    {/* Выпадающий список друзей на мобильном (открывается по тапу на «Друзья») */}
-    {isMobileFriendsOpen && (
-      <div className="bg-[#0F0F0F] border-b border-[#2A2A2A] max-h-60 overflow-y-auto">
-        <div className="flex items-center justify-between px-3 py-2 border-b border-[#2A2A2A] bg-[#181818]">
-          <span className="text-[11px] uppercase tracking-wider text-[#8A8A8A]">
-            Библиотеки друзей ({friends.length})
-          </span>
-          <button
-            type="button"
-            onClick={() => setIsMobileFriendsOpen(false)}
-            aria-label="Закрыть список друзей"
-            className="p-1 text-[#8A8A8A] hover:text-[#FFFFFF]"
-          >
-            <X size={14} />
-          </button>
-        </div>
+        // Автоматический CORS-fallback при ошибке загрузки на primaryAudio с crossOrigin="anonymous"
+        if (el === primaryAudioRef.current && !isCorsFallbackRef.current) {
+          activateCorsFallback(
+            currentSourceUrlRef.current,
+            playRequestIdRef.current
+          );
+          return;
+        }
 
-        {friends.length === 0 ? (
-          <div className="px-3 py-3 text-xs text-[#8A8A8A]">
-            В списке друзей пока никого нет.
-          </div>
-        ) : (
-          friends.map((friend) => {
-            const isSelected =
-              activeView.type === "friend" &&
-              activeView.email === friend.email;
-            return (
-              <button
-                key={friend.email}
-                type="button"
-                onClick={() =>
-                  handleSelectView({
-                    type: "friend",
-                    email: friend.email,
-                    name: friend.name,
-                  })
-                }
-                className={`w-full flex items-center justify-between gap-3 px-3 py-2.5 text-xs border-b border-[#2A2A2A] last:border-b-0 text-left transition-colors ${
-                  isSelected
-                    ? "bg-[#181818] text-[#FFFFFF] font-semibold"
-                    : "bg-[#0F0F0F] text-[#F5F5F5] hover:bg-[#181818]"
+        setIsPlaying(false);
+        setStatusMessage("Не удалось загрузить аудиофайл для воспроизведения.");
+      };
+
+      el.addEventListener("timeupdate", onTimeUpdate);
+      el.addEventListener("loadedmetadata", onLoadedMetadata);
+      el.addEventListener("ended", onEnded);
+      el.addEventListener("play", onPlay);
+      el.addEventListener("pause", onPause);
+      el.addEventListener("error", onError);
+
+      return () => {
+        el.removeEventListener("timeupdate", onTimeUpdate);
+        el.removeEventListener("loadedmetadata", onLoadedMetadata);
+        el.removeEventListener("ended", onEnded);
+        el.removeEventListener("play", onPlay);
+        el.removeEventListener("pause", onPause);
+        el.removeEventListener("error", onError);
+      };
+    });
+
+    return () => {
+      cleanups.forEach((fn) => fn());
+    };
+  }, [authStatus, handleNext, applyVolumeWithFade, activateCorsFallback]);
+
+  if (authStatus !== "allowed" || !isValidEmail(currentUserEmail)) {
+    return (
+      <AuthScreen
+        status={authStatus === "allowed" ? "unauthenticated" : authStatus}
+        userEmail={currentUserEmail}
+        error={authError}
+        isAuthenticating={isAuthenticating}
+        onLogin={handleLogin}
+        onLogout={handleLogout}
+      />
+    );
+  }
+
+  return (
+    <div className="fixed inset-0 flex flex-col bg-[#0F0F0F] text-[#F5F5F5] overflow-hidden">
+      {/* Основной <audio> для Web Audio API (эквалайзер «Поп» + компрессор) */}
+      <audio
+        ref={primaryAudioRef}
+        crossOrigin="anonymous"
+        preload="auto"
+        playsInline
+      />
+      {/* Резервный <audio> без crossOrigin и Web Audio API для CORS-fallback */}
+      <audio ref={fallbackAudioRef} preload="auto" playsInline />
+
+      {/* Мобильная верхняя навигация (< 768px): Меню, Друзья, Войти/Выйти + вкладки */}
+      <div className="flex flex-col md:hidden shrink-0 bg-[#181818] border-b border-[#2A2A2A]">
+        {/* Строка 1: ☰ Меню | 👥 Друзья | Войти / Выйти */}
+        <header className="flex items-center justify-between gap-2 px-3 py-2 border-b border-[#2A2A2A]">
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => {
+                setIsMobileFriendsOpen(false);
+                setIsMobileMenuOpen(true);
+              }}
+              aria-label="Открыть меню"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 bg-[#0F0F0F] border border-[#2A2A2A] text-xs font-medium text-[#FFFFFF] hover:bg-[#202020] shrink-0"
+            >
+              <Menu size={15} strokeWidth={1.75} />
+              <span>Меню</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setIsMobileMenuOpen(false);
+                setIsMobileFriendsOpen((prev) => !prev);
+              }}
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 border border-[#2A2A2A] text-xs font-medium transition-colors truncate ${
+                isMobileFriendsOpen || activeView.type === "friend"
+                  ? "bg-[#FFFFFF] text-[#0F0F0F]"
+                  : "bg-[#0F0F0F] text-[#F5F5F5] hover:bg-[#202020]"
+              }`}
+            >
+              <Users size={14} strokeWidth={1.75} className="shrink-0" />
+              <span className="truncate">
+                {activeView.type === "friend" ? activeView.name : "Друзья"}
+              </span>
+              <span
+                className={`text-[11px] tabular-nums shrink-0 ${
+                  isMobileFriendsOpen || activeView.type === "friend"
+                    ? "text-[#0F0F0F]/70"
+                    : "text-[#8A8A8A]"
                 }`}
               >
-                <span className="flex items-center gap-2 min-w-0">
-                  <User
-                    size={14}
-                    strokeWidth={1.75}
-                    className="text-[#8A8A8A] shrink-0"
-                  />
-                  <span className="truncate">{friend.name}</span>
-                </span>
-                <span className="text-[11px] text-[#8A8A8A] tabular-nums shrink-0">
-                  {friend.count} трек.
-                </span>
+                {friends.length}
+              </span>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {(!accessToken || needsDriveReauth) && (
+              <button
+                type="button"
+                onClick={handleReauthDrive}
+                disabled={isReauthingDrive}
+                className="flex items-center gap-1 px-2.5 py-1.5 bg-[#FFFFFF] text-[#0F0F0F] text-xs font-medium hover:bg-[#E0E0E0] disabled:opacity-50"
+              >
+                <LogIn size={13} strokeWidth={2} />
+                <span>{isReauthingDrive ? "..." : "Войти"}</span>
               </button>
-            );
-          })
+            )}
+
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="flex items-center gap-1 px-2.5 py-1.5 bg-[#0F0F0F] border border-[#2A2A2A] text-xs font-medium text-[#F5F5F5] hover:bg-[#202020] hover:text-[#FFFFFF]"
+            >
+              <LogOut size={13} strokeWidth={1.75} />
+              <span>Выйти</span>
+            </button>
+          </div>
+        </header>
+
+        {/* Выпадающий список друзей на мобильном (открывается по тапу на «Друзья») */}
+        {isMobileFriendsOpen && (
+          <div className="bg-[#0F0F0F] border-b border-[#2A2A2A] max-h-60 overflow-y-auto">
+            <div className="flex items-center justify-between px-3 py-2 border-b border-[#2A2A2A] bg-[#181818]">
+              <span className="text-[11px] uppercase tracking-wider text-[#8A8A8A]">
+                Библиотеки друзей ({friends.length})
+              </span>
+              <button
+                type="button"
+                onClick={() => setIsMobileFriendsOpen(false)}
+                aria-label="Закрыть список друзей"
+                className="p-1 text-[#8A8A8A] hover:text-[#FFFFFF]"
+              >
+                <X size={14} />
+              </button>
+            </div>
+
+            {friends.length === 0 ? (
+              <div className="px-3 py-3 text-xs text-[#8A8A8A]">
+                В списке друзей пока никого нет.
+              </div>
+            ) : (
+              friends.map((friend) => {
+                const isSelected =
+                  activeView.type === "friend" &&
+                  activeView.email === friend.email;
+                return (
+                  <button
+                    key={friend.email}
+                    type="button"
+                    onClick={() =>
+                      handleSelectView({
+                        type: "friend",
+                        email: friend.email,
+                        name: friend.name,
+                      })
+                    }
+                    className={`w-full flex items-center justify-between gap-3 px-3 py-2.5 text-xs border-b border-[#2A2A2A] last:border-b-0 text-left transition-colors ${
+                      isSelected
+                        ? "bg-[#181818] text-[#FFFFFF] font-semibold"
+                        : "bg-[#0F0F0F] text-[#F5F5F5] hover:bg-[#181818]"
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <User
+                        size={14}
+                        strokeWidth={1.75}
+                        className="text-[#8A8A8A] shrink-0"
+                      />
+                      <span className="truncate">{friend.name}</span>
+                    </span>
+                    <span className="text-[11px] text-[#8A8A8A] tabular-nums shrink-0">
+                      {friend.count} трек.
+                    </span>
+                  </button>
+                );
+              })
+            )}
+          </div>
         )}
+
+        {/* Строка 2: Быстрые вкладки «Мои треки» и «Любимое» */}
+        <nav className="grid grid-cols-2">
+          <button
+            type="button"
+            onClick={() => handleSelectView({ type: "my" })}
+            className={`flex items-center justify-center gap-2 px-3 py-2.5 text-xs font-medium border-r border-[#2A2A2A] transition-colors ${
+              activeView.type === "my"
+                ? "bg-[#0F0F0F] text-[#FFFFFF]"
+                : "bg-[#181818] text-[#8A8A8A] hover:text-[#F5F5F5]"
+            }`}
+          >
+            <Music size={14} strokeWidth={1.75} />
+            <span>Мои треки</span>
+            <span className="text-[11px] text-[#8A8A8A] tabular-nums">
+              {myTracks.length}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleSelectView({ type: "liked" })}
+            className={`flex items-center justify-center gap-2 px-3 py-2.5 text-xs font-medium transition-colors ${
+              activeView.type === "liked"
+                ? "bg-[#0F0F0F] text-[#FFFFFF]"
+                : "bg-[#181818] text-[#8A8A8A] hover:text-[#F5F5F5]"
+            }`}
+          >
+            <Heart size={14} strokeWidth={1.75} />
+            <span>Любимое</span>
+            <span className="text-[11px] text-[#8A8A8A] tabular-nums">
+              {likedTracks.length}
+            </span>
+          </button>
+        </nav>
       </div>
-    )}
 
-    {/* Строка 2: Быстрые вкладки «Мои треки» и «Любимое» */}
-    <nav className="grid grid-cols-2">
-      <button
-        type="button"
-        onClick={() => handleSelectView({ type: "my" })}
-        className={`flex items-center justify-center gap-2 px-3 py-2.5 text-xs font-medium border-r border-[#2A2A2A] transition-colors ${
-          activeView.type === "my"
-            ? "bg-[#0F0F0F] text-[#FFFFFF]"
-            : "bg-[#181818] text-[#8A8A8A] hover:text-[#F5F5F5]"
-        }`}
-      >
-        <Music size={14} strokeWidth={1.75} />
-        <span>Мои треки</span>
-        <span className="text-[11px] text-[#8A8A8A] tabular-nums">
-          {myTracks.length}
-        </span>
-      </button>
+      {/* Рабочая область: 3 колонки на ПК, список треков + шторка на телефоне */}
+      <div className="flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden">
+        <Sidebar
+          activeView={activeView}
+          onSelectView={handleSelectView}
+          myCount={myTracks.length}
+          likedCount={likedTracks.length}
+          friends={friends}
+          currentUserName={currentUserName}
+          currentUserEmail={currentUserEmail}
+          needsDriveReauth={!accessToken || needsDriveReauth}
+          isReauthingDrive={isReauthingDrive}
+          onReauthDrive={handleReauthDrive}
+          onRefresh={() => loadLibrary(currentUserEmail)}
+          onLogout={handleLogout}
+          isLoading={isLoading}
+          isMobileOpen={isMobileMenuOpen}
+          onCloseMobile={() => setIsMobileMenuOpen(false)}
+        />
 
-      <button
-        type="button"
-        onClick={() => handleSelectView({ type: "liked" })}
-        className={`flex items-center justify-center gap-2 px-3 py-2.5 text-xs font-medium transition-colors ${
-          activeView.type === "liked"
-            ? "bg-[#0F0F0F] text-[#FFFFFF]"
-            : "bg-[#181818] text-[#8A8A8A] hover:text-[#F5F5F5]"
-        }`}
-      >
-        <Heart size={14} strokeWidth={1.75} />
-        <span>Любимое</span>
-        <span className="text-[11px] text-[#8A8A8A] tabular-nums">
-          {likedTracks.length}
-        </span>
-      </button>
-    </nav>
-  </div>
+        <TrackList
+          tracks={visibleTracks}
+          currentTrack={currentTrack}
+          isPlaying={isPlaying}
+          cachedIds={cachedIds}
+          downloadingIds={downloadingIds}
+          accessToken={accessToken}
+          sectionTitle={sectionMeta.title}
+          emptyMessage={sectionMeta.empty}
+          needsDriveReauth={needsDriveReauth}
+          isReauthingDrive={isReauthingDrive}
+          onReauthDrive={handleReauthDrive}
+          onSelectTrack={handleSelectTrack}
+          onToggleLike={handleToggleLike}
+          onToggleDownload={handleToggleDownload}
+          statusMessage={statusMessage}
+        />
 
-  {/* Рабочая область: 3 колонки на ПК, список треков + шторка на телефоне */}
-  <div className="flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden">
-    <Sidebar
-      activeView={activeView}
-      onSelectView={handleSelectView}
-      myCount={myTracks.length}
-      likedCount={likedTracks.length}
-      friends={friends}
-      currentUserName={currentUserName}
-      currentUserEmail={currentUserEmail}
-      needsDriveReauth={!accessToken || needsDriveReauth}
-      isReauthingDrive={isReauthingDrive}
-      onReauthDrive={handleReauthDrive}
-      onRefresh={() => loadLibrary(currentUserEmail)}
-      onLogout={handleLogout}
-      isLoading={isLoading}
-      isMobileOpen={isMobileMenuOpen}
-      onCloseMobile={() => setIsMobileMenuOpen(false)}
-    />
+        <VolumeBar volume={volume} onChange={setVolume} />
+      </div>
 
-    <TrackList
-      tracks={visibleTracks}
-      currentTrack={currentTrack}
-      isPlaying={isPlaying}
-      cachedIds={cachedIds}
-      accessToken={accessToken}
-      sectionTitle={sectionMeta.title}
-      emptyMessage={sectionMeta.empty}
-      needsDriveReauth={needsDriveReauth}
-      isReauthingDrive={isReauthingDrive}
-      onReauthDrive={handleReauthDrive}
-      onSelectTrack={handleSelectTrack}
-      onToggleLike={handleToggleLike}
-      statusMessage={statusMessage}
-    />
+      {/* Нижняя панель управления с плавным прогресс-баром 60 FPS и кнопкой скачивания */}
+      <PlayerBar
+        audioRef={audioRef}
+        track={currentTrack}
+        isPlaying={isPlaying}
+        currentTime={currentTime}
+        duration={duration}
+        volume={volume}
+        shuffle={shuffle}
+        repeatMode={repeatMode}
+        accessToken={accessToken}
+        isLyricsOpen={isLyricsOpen}
+        isTrackCached={Boolean(
+          currentTrack && cachedIds.has(String(currentTrack.id))
+        )}
+        isTrackDownloading={Boolean(
+          currentTrack && downloadingIds.has(String(currentTrack.id))
+        )}
+        onTogglePlay={handleTogglePlay}
+        onPrev={handlePrev}
+        onNext={handleNext}
+        onSeek={handleSeek}
+        onToggleMute={handleToggleMute}
+        onToggleShuffle={handleToggleShuffle}
+        onCycleRepeat={cycleRepeat}
+        onToggleLike={handleToggleLike}
+        onToggleDownload={handleToggleDownload}
+        onToggleLyrics={() => setIsLyricsOpen((v) => !v)}
+      />
 
-    <VolumeBar volume={volume} onChange={setVolume} />
-  </div>
-
-  {/* Нижняя панель управления с плавным прогресс-баром 60 FPS */}
-  <PlayerBar
-    audioRef={audioRef}
-    track={currentTrack}
-    isPlaying={isPlaying}
-    currentTime={currentTime}
-    duration={duration}
-    volume={volume}
-    shuffle={shuffle}
-    repeatMode={repeatMode}
-    accessToken={accessToken}
-    isLyricsOpen={isLyricsOpen}
-    onTogglePlay={handleTogglePlay}
-    onPrev={handlePrev}
-    onNext={handleNext}
-    onSeek={handleSeek}
-    onToggleMute={handleToggleMute}
-    onToggleShuffle={handleToggleShuffle}
-    onCycleRepeat={cycleRepeat}
-    onToggleLike={handleToggleLike}
-    onToggleLyrics={() => setIsLyricsOpen((v) => !v)}
-  />
-
-  {/* Полноэкранный режим текста песни (без обложки) */}
-  {isLyricsOpen && currentTrack && (
-    <LyricsView
-      track={currentTrack}
-      currentTime={currentTime}
-      onSeek={handleSeek}
-      onClose={() => setIsLyricsOpen(false)}
-      onLyricsLoaded={handleLyricsLoaded}
-    />
-  )}
-</div>
-
-
-);
+      {/* Полноэкранный режим текста песни (без обложки) */}
+      {isLyricsOpen && currentTrack && (
+        <LyricsView
+          track={currentTrack}
+          currentTime={currentTime}
+          onSeek={handleSeek}
+          onClose={() => setIsLyricsOpen(false)}
+          onLyricsLoaded={handleLyricsLoaded}
+        />
+      )}
+    </div>
+  );
 }

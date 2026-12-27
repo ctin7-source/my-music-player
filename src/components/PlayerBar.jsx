@@ -12,6 +12,8 @@ import {
   Music,
   Volume2,
   VolumeX,
+  ArrowDownToLine,
+  Loader2,
 } from "lucide-react";
 import { getCoverObjectUrl } from "../lib/mediaCache";
 
@@ -30,9 +32,11 @@ export default function PlayerBar({
   duration,
   volume = 1,
   shuffle,
-  repeatMode, // "off" | "all" | "one"
+  repeatMode,
   accessToken,
   isLyricsOpen,
+  isTrackCached = false,
+  isTrackDownloading = false,
   onTogglePlay,
   onPrev,
   onNext,
@@ -41,6 +45,7 @@ export default function PlayerBar({
   onToggleShuffle,
   onCycleRepeat,
   onToggleLike,
+  onToggleDownload,
   onToggleLyrics,
 }) {
   const [coverUrl, setCoverUrl] = useState(null);
@@ -70,7 +75,8 @@ export default function PlayerBar({
   const paintProgress = useCallback((time, dur) => {
     const safeDur = Number.isFinite(dur) && dur > 0 ? dur : 0;
     const safeTime = Number.isFinite(time) && time >= 0 ? time : 0;
-    const pct = safeDur > 0 ? Math.max(0, Math.min(100, (safeTime / safeDur) * 100)) : 0;
+    const pct =
+      safeDur > 0 ? Math.max(0, Math.min(100, (safeTime / safeDur) * 100)) : 0;
 
     if (fillRef.current) {
       fillRef.current.style.width = `${pct}%`;
@@ -123,7 +129,10 @@ export default function PlayerBar({
 
       const rect = el.getBoundingClientRect();
       if (rect.width <= 0) return null;
-      const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+      const ratio = Math.max(
+        0,
+        Math.min(1, (clientX - rect.left) / rect.width)
+      );
       return { time: ratio * dur, dur };
     },
     [audioRef, duration]
@@ -327,7 +336,7 @@ export default function PlayerBar({
           </button>
         </div>
 
-        {/* Правые действия: Звук, Текст и Лайк */}
+        {/* Правые действия: Звук, Текст, Офлайн-скачивание и Лайк */}
         <div className="order-2 md:order-3 flex items-center gap-1 md:gap-2 md:flex-1 justify-end shrink-0">
           <button
             type="button"
@@ -360,6 +369,40 @@ export default function PlayerBar({
             }`}
           >
             <FileText size={16} strokeWidth={1.75} />
+          </button>
+
+          {/* Кнопка офлайн-скачивания рядом с сердечком (стиль Яндекс Музыки) */}
+          <button
+            type="button"
+            onClick={() => track && onToggleDownload(track)}
+            disabled={!track || isTrackDownloading}
+            aria-label={
+              isTrackDownloading
+                ? "Загрузка трека"
+                : isTrackCached
+                ? "Удалить трек из офлайн-кэша"
+                : "Скачать трек для офлайна"
+            }
+            title={
+              isTrackDownloading
+                ? "Загрузка в офлайн-хранилище..."
+                : isTrackCached
+                ? "Скачан в IndexedDB (нажмите, чтобы удалить)"
+                : "Скачать для прослушивания офлайн"
+            }
+            className={`p-2 transition-colors disabled:opacity-40 ${
+              isTrackDownloading
+                ? "text-[#F5F5F5]"
+                : isTrackCached
+                ? "text-[#22C55E] hover:text-[#4ADE80]"
+                : "text-[#8A8A8A] hover:text-[#FFFFFF]"
+            }`}
+          >
+            {isTrackDownloading ? (
+              <Loader2 size={16} strokeWidth={1.75} className="animate-spin" />
+            ) : (
+              <ArrowDownToLine size={16} strokeWidth={2} />
+            )}
           </button>
 
           <button

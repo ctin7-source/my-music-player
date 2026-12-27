@@ -1,5 +1,11 @@
 import React, { useEffect, useState } from "react";
-import { Heart, Music, HardDriveDownload, RefreshCw } from "lucide-react";
+import {
+  Heart,
+  Music,
+  ArrowDownToLine,
+  Loader2,
+  RefreshCw,
+} from "lucide-react";
 import { getCoverObjectUrl } from "../lib/mediaCache";
 
 function TrackRow({
@@ -8,9 +14,11 @@ function TrackRow({
   isActive,
   isPlaying,
   isCached,
+  isDownloading,
   accessToken,
   onSelect,
   onToggleLike,
+  onToggleDownload,
 }) {
   const [coverUrl, setCoverUrl] = useState(null);
 
@@ -68,17 +76,44 @@ function TrackRow({
         <div className="text-xs text-[#8A8A8A] truncate">{track.artist}</div>
       </div>
 
-      {/* Индикатор офлайн-кэша */}
-      {isCached && (
-        <span
-          title="Сохранён на устройстве (офлайн)"
-          className="text-[#8A8A8A] shrink-0"
-        >
-          <HardDriveDownload size={14} strokeWidth={1.75} />
-        </span>
-      )}
+      {/* Кнопка офлайн-скачивания в стиле Яндекс Музыки (рядом с сердечком) */}
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onToggleDownload(track);
+        }}
+        disabled={isDownloading}
+        aria-label={
+          isDownloading
+            ? "Загрузка трека"
+            : isCached
+            ? "Удалить трек из офлайн-кэша"
+            : "Скачать трек для офлайна"
+        }
+        title={
+          isDownloading
+            ? "Загрузка в офлайн-хранилище..."
+            : isCached
+            ? "Скачан в IndexedDB (нажмите, чтобы удалить)"
+            : "Скачать для прослушивания офлайн"
+        }
+        className={`p-2 transition-colors shrink-0 disabled:cursor-wait ${
+          isDownloading
+            ? "text-[#F5F5F5]"
+            : isCached
+            ? "text-[#22C55E] hover:text-[#4ADE80]"
+            : "text-[#8A8A8A] hover:text-[#FFFFFF]"
+        }`}
+      >
+        {isDownloading ? (
+          <Loader2 size={16} strokeWidth={1.75} className="animate-spin" />
+        ) : (
+          <ArrowDownToLine size={16} strokeWidth={2} />
+        )}
+      </button>
 
-      {/* Кнопка лайка */}
+      {/* Кнопка лайка («Любимое») */}
       <button
         type="button"
         onClick={(e) => {
@@ -99,10 +134,11 @@ function TrackRow({
 }
 
 export default function TrackList({
-  tracks,
+  tracks = [],
   currentTrack,
   isPlaying,
-  cachedIds,
+  cachedIds = new Set(),
+  downloadingIds = new Set(),
   accessToken,
   sectionTitle,
   emptyMessage,
@@ -111,6 +147,7 @@ export default function TrackList({
   onReauthDrive,
   onSelectTrack,
   onToggleLike,
+  onToggleDownload,
   statusMessage,
 }) {
   return (
@@ -119,7 +156,7 @@ export default function TrackList({
       {needsDriveReauth && (
         <div className="flex items-center justify-between gap-3 px-4 py-2.5 bg-[#181818] border-b border-[#2A2A2A] text-xs">
           <span className="text-[#8A8A8A] truncate">
-            Токен Google Диска истёк. Кэшированные треки доступны офлайн.
+            Токен Google Диска истёк. Скачанные треки доступны офлайн.
           </span>
           <button
             type="button"
@@ -170,10 +207,12 @@ export default function TrackList({
               index={idx}
               isActive={currentTrack?.id === track.id}
               isPlaying={isPlaying}
-              isCached={cachedIds.has(track.drive_audio_id)}
+              isCached={cachedIds.has(String(track.id))}
+              isDownloading={downloadingIds.has(String(track.id))}
               accessToken={accessToken}
               onSelect={onSelectTrack}
               onToggleLike={onToggleLike}
+              onToggleDownload={onToggleDownload}
             />
           ))
         )}
