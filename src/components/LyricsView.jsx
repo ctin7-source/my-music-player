@@ -9,6 +9,99 @@ import {
 } from "../lib/lyrics";
 
 const MANUAL_SCROLL_PAUSE_MS = 4000;
+const SCROLL_ANIMATION_DURATION_MS = 550;
+const ACTIVE_LINE_VIEWPORT_RATIO = 0.35;
+
+/**
+ * Рассчитывает прозрачность и масштаб строки в стиле Яндекс Музыки
+ * в зависимости от расстояния от активной строки (distance = index - activeIndex).
+ * Максимальный масштаб — 1.0 (активная строка), неактивные слегка уменьшены,
+ * благодаря чему длинные строки никогда не выходят за края и не перестраиваются рывками.
+ */
+function getKaraokeLineStyle(index, activeIndex, isManualScrollPaused) {
+  // До начала первой строки (во время вступления) показываем первые строки с градиентом
+  if (activeIndex < 0) {
+    const introDistance = index + 1;
+    let opacity = 0.1;
+    let scale = 0.88;
+    if (introDistance === 1) {
+      opacity = 0.65;
+      scale = 0.94;
+    } else if (introDistance === 2) {
+      opacity = 0.4;
+      scale = 0.92;
+    } else if (introDistance === 3) {
+      opacity = 0.22;
+      scale = 0.9;
+    }
+    return {
+      opacity,
+      transform: `scale(${scale})`,
+      color: "#F5F5F5",
+      pointerEvents: "auto",
+    };
+  }
+
+  const distance = index - activeIndex;
+
+  // Уже спетые строки выше активной плавно растворяются и исчезают
+  // (при ручной прокрутке временно проявляются на 0.28, чтобы можно было вернуться назад)
+  if (distance < 0) {
+    return {
+      opacity: isManualScrollPaused ? 0.28 : 0,
+      transform: isManualScrollPaused
+        ? "scale(0.92) translateY(0px)"
+        : "scale(0.92) translateY(-8px)",
+      color: "#F5F5F5",
+      pointerEvents: isManualScrollPaused ? "auto" : "none",
+    };
+  }
+
+  // Текущая активная строка
+  if (distance === 0) {
+    return {
+      opacity: 1,
+      transform: "scale(1) translateY(0px)",
+      color: "#FFCC00",
+      pointerEvents: "auto",
+    };
+  }
+
+  // Ступенчатая прозрачность для следующих строк ниже активной
+  if (distance === 1) {
+    return {
+      opacity: 0.65,
+      transform: "scale(0.94) translateY(0px)",
+      color: "#F5F5F5",
+      pointerEvents: "auto",
+    };
+  }
+
+  if (distance === 2) {
+    return {
+      opacity: 0.4,
+      transform: "scale(0.91) translateY(0px)",
+      color: "#F5F5F5",
+      pointerEvents: "auto",
+    };
+  }
+
+  if (distance === 3) {
+    return {
+      opacity: 0.22,
+      transform: "scale(0.89) translateY(0px)",
+      color: "#F5F5F5",
+      pointerEvents: "auto",
+    };
+  }
+
+  return {
+    opacity: 0.1,
+    transform: "scale(0.87) translateY(0px)",
+    color: "#F5F5F5",
+    pointerEvents: "auto",
+  };
+}
 
 export default function LyricsView({
   audioRef,
@@ -26,11 +119,61 @@ export default function LyricsView({
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
   const [liveTime, setLiveTime] = useState(currentTime || 0);
+  const [isManualScrollPaused, setIsManualScrollPaused] = useState(false);
 
   const scrollContainerRef = useRef(null);
-  const activeLineRef = useRef(null);
+  const lineRefs = useRef([]);
+  const scrollAnimRafRef = useRef(null);
   const userScrollPauseUntilRef = useRef(0);
   const userScrollTimerRef = useRef(null);
+
+  // Отмена текущей анимации прокрутки контейнера
+  const cancelScrollAnimation = useCallback(() => {
+    if (scrollAnimRafRef.current !== null) {
+      cancelAnimationFrame(scrollAnimRafRef.current);
+      scrollAnimRafRef.current = null;
+    }
+  }, []);
+
+  // Сверхплавная прокрутка контейнера через requestAnimationFrame с ease-out (~550 мс)
+  const smoothScrollToTarget = useCallback(
+    (container, targetScrollTop, durationMs = SCROLL_ANIMATION_DURATION_MS) => {
+      if (!container) return;
+      cancelScrollAnimation();
+
+      const maxScrollTop = Math.max(
+        0,
+        container.scrollHeight - container.clientHeight
+      );
+      const clampedTarget = Math.max(0, Math.min(maxScrollTop, targetScrollTop));
+      const startScrollTop = container.scrollTop;
+      const distance = clampedTarget - startScrollTop;
+
+      if (Math.abs(distance) < 1) {
+        container.scrollTop = clampedTarget;
+        return;
+      }
+
+      const startTime = performance.now();
+
+      const step = (now) => {
+        const elapsed = now - startTime;
+        const progress = Math.min(1, elapsed / durationMs);
+        // Плавное замедление (cubic ease-out) без рывков
+        const eased = 1 - Math.pow(1 - progress, 3);
+        container.scrollTop = startScrollTop + distance * eased;
+
+        if (progress < 1) {
+          scrollAnimRafRef.current = requestAnimationFrame(step);
+        } else {
+          scrollAnimRafRef.current = null;
+        }
+      };
+
+      scrollAnimRafRef.current = requestAnimationFrame(step);
+    },
+    [cancelScrollAnimation]
+  );
 
   // Синхронизируем liveTime с внешним currentTime (при паузе, перемотке и смене трека)
   useEffect(() => {
@@ -59,9 +202,16 @@ export default function LyricsView({
     let active = true;
     if (!track) return;
 
+    cancelScrollAnimation();
     setIsEditing(false);
     setSaveError("");
+    setIsManualScrollPaused(false);
     userScrollPauseUntilRef.current = 0;
+    lineRefs.current = [];
+
+    if (scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTop = 0;
+    }
 
     const existing =
       typeof track.lyrics === "string" && track.lyrics.trim().length > 0
@@ -93,16 +243,17 @@ export default function LyricsView({
     return () => {
       active = false;
     };
-  }, [track?.id]);
+  }, [track?.id, cancelScrollAnimation]);
 
-  // Очистка таймера паузы автопрокрутки при размонтировании
+  // Очистка таймеров и анимаций при размонтировании
   useEffect(() => {
     return () => {
+      cancelScrollAnimation();
       if (userScrollTimerRef.current) {
         clearTimeout(userScrollTimerRef.current);
       }
     };
-  }, []);
+  }, [cancelScrollAnimation]);
 
   const parsed = useMemo(() => parseLrc(rawLyrics), [rawLyrics]);
 
@@ -132,7 +283,9 @@ export default function LyricsView({
 
   // Фиксация ручной прокрутки пользователем -> пауза автопрокрутки на 4 секунды
   const handleManualScrollIntent = useCallback(() => {
+    cancelScrollAnimation();
     userScrollPauseUntilRef.current = Date.now() + MANUAL_SCROLL_PAUSE_MS;
+    setIsManualScrollPaused(true);
 
     if (userScrollTimerRef.current) {
       clearTimeout(userScrollTimerRef.current);
@@ -140,35 +293,79 @@ export default function LyricsView({
     userScrollTimerRef.current = setTimeout(() => {
       userScrollTimerRef.current = null;
       userScrollPauseUntilRef.current = 0;
+      setIsManualScrollPaused(false);
     }, MANUAL_SCROLL_PAUSE_MS);
-  }, []);
+  }, [cancelScrollAnimation]);
 
-  // Плавная автопрокрутка к активной строке (если пользователь не прокручивал текст последние 4 секунды)
+  // Перетаскивание скроллбара мышью (не срабатывает при обычном клике на строку)
+  const handleContainerPointerDown = useCallback(
+    (e) => {
+      if (e.target === scrollContainerRef.current) {
+        handleManualScrollIntent();
+      }
+    },
+    [handleManualScrollIntent]
+  );
+
+  // Плавная автопрокрутка активной строки к отметке 35% от верхнего края экрана
+  const scrollToLineIndex = useCallback(
+    (targetIdx) => {
+      const container = scrollContainerRef.current;
+      const lineEl = lineRefs.current[targetIdx];
+      if (!container || !lineEl) return;
+
+      const containerRect = container.getBoundingClientRect();
+      const lineRect = lineEl.getBoundingClientRect();
+      const lineCenterInScroll =
+        lineRect.top -
+        containerRect.top +
+        container.scrollTop +
+        lineRect.height / 2;
+
+      const targetScrollTop =
+        lineCenterInScroll - container.clientHeight * ACTIVE_LINE_VIEWPORT_RATIO;
+
+      smoothScrollToTarget(
+        container,
+        targetScrollTop,
+        SCROLL_ANIMATION_DURATION_MS
+      );
+    },
+    [smoothScrollToTarget]
+  );
+
+  // Автопрокрутка при смене активной строки (или после завершения паузы ручного скролла)
   useEffect(() => {
     if (isEditing || !parsed.synced || activeIndex < 0) return;
-    if (Date.now() < userScrollPauseUntilRef.current) return;
-
-    if (activeLineRef.current) {
-      activeLineRef.current.scrollIntoView({
-        behavior: "smooth",
-        block: "center",
-      });
+    if (isManualScrollPaused || Date.now() < userScrollPauseUntilRef.current) {
+      return;
     }
-  }, [activeIndex, isEditing, parsed.synced]);
 
-  const handleLineClick = (line) => {
+    scrollToLineIndex(activeIndex);
+  }, [
+    activeIndex,
+    isEditing,
+    parsed.synced,
+    isManualScrollPaused,
+    scrollToLineIndex,
+  ]);
+
+  const handleLineClick = (line, idx) => {
     if (!parsed.synced || line.time < 0) return;
     // При клике на строку сразу возобновляем автопрокрутку и перематываем трек
     userScrollPauseUntilRef.current = 0;
+    setIsManualScrollPaused(false);
     if (userScrollTimerRef.current) {
       clearTimeout(userScrollTimerRef.current);
       userScrollTimerRef.current = null;
     }
     setLiveTime(line.time);
     onSeek(line.time);
+    scrollToLineIndex(idx);
   };
 
   const handleOpenEditor = () => {
+    cancelScrollAnimation();
     setDraftText(rawLyrics || "");
     setSaveError("");
     setIsEditing(true);
@@ -196,10 +393,22 @@ export default function LyricsView({
     }
   };
 
+  // Мягкая вертикальная градиентная маска для караоке-контейнера
+  const showKaraokeMask =
+    !isEditing && !loading && parsed.synced && parsed.lines.length > 0;
+  const containerMaskStyle = showKaraokeMask
+    ? {
+        maskImage:
+          "linear-gradient(to bottom, transparent 0%, black 22%, black 75%, transparent 100%)",
+        WebkitMaskImage:
+          "linear-gradient(to bottom, transparent 0%, black 22%, black 75%, transparent 100%)",
+      }
+    : undefined;
+
   return (
-    <div className="fixed inset-0 z-50 bg-[#0F0F0F] flex flex-col">
+    <div className="fixed inset-0 z-50 bg-[#121212] flex flex-col overflow-hidden">
       {/* Верхняя панель без обложки: трек + кнопка редактирования / сохранения */}
-      <div className="flex flex-wrap items-center justify-between gap-3 px-4 md:px-6 py-3.5 border-b border-[#2A2A2A] bg-[#0F0F0F] shrink-0">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 md:px-6 py-3.5 border-b border-[#2A2A2A] bg-[#121212] shrink-0">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <span className="text-sm font-medium text-[#FFFFFF] truncate">
@@ -238,7 +447,7 @@ export default function LyricsView({
               type="button"
               onClick={handleSave}
               disabled={isSaving}
-              className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-[#FFFFFF] text-[#0F0F0F] hover:bg-[#E0E0E0] disabled:opacity-40 transition-colors"
+              className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-[#FFCC00] text-[#000000] hover:bg-[#FFD633] disabled:opacity-40 transition-colors"
             >
               <Check size={14} strokeWidth={2} />
               <span>{isSaving ? "Сохранение..." : "Сохранить"}</span>
@@ -249,7 +458,7 @@ export default function LyricsView({
 
       {/* Режим редактирования текста */}
       {isEditing ? (
-        <div className="flex-1 flex flex-col px-4 md:px-16 py-6 max-w-4xl w-full mx-auto min-h-0">
+        <div className="flex-1 flex flex-col px-4 sm:px-8 md:px-16 py-6 max-w-4xl w-full mx-auto min-h-0">
           {saveError && (
             <div className="mb-3 px-3 py-2 bg-[#181818] border border-[#2A2A2A] text-xs text-[#FFFFFF]">
               {saveError}
@@ -282,29 +491,30 @@ export default function LyricsView({
               type="button"
               onClick={handleSave}
               disabled={isSaving}
-              className="px-5 py-2 text-xs font-medium bg-[#FFFFFF] text-[#0F0F0F] hover:bg-[#E0E0E0] disabled:opacity-40 transition-colors"
+              className="px-5 py-2 text-xs font-medium bg-[#FFCC00] text-[#000000] hover:bg-[#FFD633] disabled:opacity-40 transition-colors"
             >
               {isSaving ? "Сохранение..." : "Сохранить"}
             </button>
           </div>
         </div>
       ) : (
-        /* Режим караоке / просмотра текста (без обложки) */
+        /* Режим караоке / просмотра текста (без обложки, без горизонтального обрезания) */
         <div
           ref={scrollContainerRef}
           onWheel={handleManualScrollIntent}
           onTouchMove={handleManualScrollIntent}
-          onPointerDown={handleManualScrollIntent}
-          className="flex-1 overflow-y-auto px-6 md:px-16 py-12"
+          onPointerDown={handleContainerPointerDown}
+          style={containerMaskStyle}
+          className="flex-1 overflow-y-auto overflow-x-hidden w-full"
         >
           {loading && (
-            <div className="h-full flex items-center justify-center text-lg text-[#8A8A8A]">
+            <div className="h-full flex items-center justify-center px-4 sm:px-8 text-lg text-[#8A8A8A]">
               Поиск текста песни...
             </div>
           )}
 
           {!loading && parsed.lines.length === 0 && (
-            <div className="max-w-xl mx-auto text-center space-y-4 pt-12">
+            <div className="max-w-xl mx-auto px-4 sm:px-8 text-center space-y-4 pt-16">
               <div className="text-lg text-[#8A8A8A]">
                 Текст для этого трека не найден на lrclib.net.
               </div>
@@ -331,21 +541,24 @@ export default function LyricsView({
             </div>
           )}
 
-          {/* Синхронизированный караоке-режим (.lrc) */}
+          {/* Синхронизированный караоке-режим (.lrc) в стиле Яндекс Музыки */}
           {!loading && parsed.synced && parsed.lines.length > 0 && (
-            <div className="max-w-3xl mx-auto space-y-6 pt-[22vh] pb-[40vh] text-center">
+            <div className="w-full max-w-3xl mx-auto px-4 sm:px-8 pt-[35vh] pb-[65vh] space-y-6 text-center overflow-x-hidden">
               {parsed.lines.map((line, idx) => {
-                const isCurrent = idx === activeIndex;
+                const lineStyle = getKaraokeLineStyle(
+                  idx,
+                  activeIndex,
+                  isManualScrollPaused
+                );
                 return (
                   <p
                     key={`${idx}-${line.time}`}
-                    ref={isCurrent ? activeLineRef : null}
-                    onClick={() => handleLineClick(line)}
-                    className={`cursor-pointer select-none leading-snug transition-all duration-200 ${
-                      isCurrent
-                        ? "text-2xl md:text-4xl font-bold text-[#FFCC00] opacity-100"
-                        : "text-xl md:text-3xl font-medium text-[#F5F5F5] opacity-45 hover:opacity-80"
-                    }`}
+                    ref={(el) => {
+                      lineRefs.current[idx] = el;
+                    }}
+                    onClick={() => handleLineClick(line, idx)}
+                    style={lineStyle}
+                    className="w-full break-words origin-center cursor-pointer select-none text-2xl sm:text-3xl md:text-4xl font-bold leading-snug will-change-transform transition-all duration-500 ease-out"
                   >
                     {line.text}
                   </p>
@@ -356,11 +569,11 @@ export default function LyricsView({
 
           {/* Обычный текст без таймкодов — аккуратно по центру */}
           {!loading && !parsed.synced && parsed.lines.length > 0 && (
-            <div className="max-w-2xl mx-auto space-y-4 pb-32 text-center">
+            <div className="w-full max-w-3xl mx-auto px-4 sm:px-8 py-12 pb-32 space-y-4 text-center overflow-x-hidden">
               {parsed.lines.map((line, idx) => (
                 <p
                   key={idx}
-                  className="text-xl md:text-2xl leading-relaxed font-medium text-[#E5E5E5]"
+                  className="w-full break-words text-xl md:text-2xl leading-relaxed font-medium text-[#E5E5E5]"
                 >
                   {line.text}
                 </p>

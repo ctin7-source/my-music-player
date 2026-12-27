@@ -17,6 +17,9 @@ import {
 } from "lucide-react";
 import { getCoverObjectUrl } from "../lib/mediaCache";
 
+/**
+ * Форматирует секунды в строку вида m:ss.
+ */
 function formatTime(sec) {
   if (!Number.isFinite(sec) || sec < 0) return "0:00";
   const m = Math.floor(sec / 60);
@@ -59,6 +62,9 @@ export default function PlayerBar({
   const timeTextRef = useRef(null);
   const isDraggingRef = useRef(false);
   const lastDragTimeRef = useRef(null);
+
+  // Загрузка мини-обложки активного трека из кэша или Google Диска
+  useEffect(() => {
     let active = true;
     setCoverUrl(null);
     if (track?.drive_cover_id) {
@@ -117,6 +123,7 @@ export default function PlayerBar({
     return () => cancelAnimationFrame(rafId);
   }, [isPlaying, audioRef, duration, paintProgress]);
 
+  // Вычисление целевого времени трека по горизонтальной координате клика/касания
   const computeTimeFromClientX = useCallback(
     (clientX) => {
       const el = barTrackRef.current;
