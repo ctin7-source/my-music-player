@@ -95,10 +95,10 @@ export default function VolumeBar({ volume = 0.8, onChange, onToggleMute }) {
         onClick={handleMuteClick}
         aria-label={safeVolume === 0 ? "Включить звук" : "Отключить звук"}
         title={safeVolume === 0 ? "Вернуть громкость" : "Отключить звук"}
-        className={`mt-3 p-1.5 transition-colors ${
+        className={`mt-3 p-1.5 border transition-colors ${
           safeVolume === 0
-            ? "text-[#8A8A8A] hover:text-[#FFFFFF]"
-            : "text-[#FFCC00] hover:text-[#FFD633]"
+            ? "text-red-500 border-red-500/50 bg-red-500/10 hover:bg-red-500/20"
+            : "border-transparent text-[#FFCC00] hover:text-[#FFD633]"
         }`}
       >
         {safeVolume === 0 ? <VolumeX size={16} /> : <Volume2 size={16} />}

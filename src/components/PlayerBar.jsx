@@ -264,12 +264,12 @@ export default function PlayerBar({
           title="Открыть текст песни"
           className="order-1 flex items-center gap-3 min-w-0 flex-1 text-left disabled:opacity-50"
         >
-          <div className="w-11 h-11 bg-[#121212] border border-[#2A2A2A] shrink-0 flex items-center justify-center overflow-hidden">
+          <div className="w-11 h-11 aspect-square bg-[#121212] border border-[#2A2A2A] shrink-0 flex items-center justify-center overflow-hidden">
             {coverUrl ? (
               <img
                 src={coverUrl}
                 alt={track.title}
-                className="w-full h-full object-cover"
+                className="w-full h-full object-cover object-center"
               />
             ) : (
               <Music size={16} className="text-[#8A8A8A]" />
@@ -355,17 +355,17 @@ export default function PlayerBar({
           </button>
         </div>
 
-        {/* Правые действия: Звук, Текст, Офлайн-скачивание и Лайк */}
+        {/* Правые действия: Звук (только ПК), Текст, Офлайн-скачивание и Лайк */}
         <div className="order-2 md:order-3 flex items-center gap-1 md:gap-2 md:flex-1 justify-end shrink-0">
           <button
             type="button"
             onClick={onToggleMute}
             aria-label={isMuted ? "Включить звук" : "Отключить звук"}
             title={isMuted ? "Вернуть громкость" : "Отключить звук"}
-            className={`flex items-center gap-1 px-2 py-1.5 bg-[#121212] border border-[#2A2A2A] text-xs tabular-nums transition-colors ${
+            className={`hidden md:flex items-center gap-1 px-2 py-1.5 border text-xs tabular-nums transition-colors ${
               isMuted
-                ? "text-[#8A8A8A] hover:text-[#FFFFFF]"
-                : "text-[#FFFFFF] hover:bg-[#242424]"
+                ? "text-red-500 border-red-500/50 bg-red-500/10 hover:bg-red-500/20"
+                : "bg-[#121212] border-[#2A2A2A] text-[#FFFFFF] hover:bg-[#242424]"
             }`}
           >
             {isMuted ? (

@@ -47,18 +47,18 @@ function TrackRow({
           : "bg-[#121212] hover:bg-[#181818] text-[#F5F5F5]"
       }`}
     >
-      {/* Номер или индикатор активности с жёлтым акцентом Яндекс Музыки */}
+      {/* Порядковый номер трека (всегда цифра; для активного — жирный жёлтый #FFCC00) */}
       <div
-        className={`w-6 text-right text-xs tabular-nums shrink-0 ${
-          isActive ? "text-[#FFCC00] font-semibold" : "text-[#8A8A8A]"
+        className={`w-7 text-right text-xs tabular-nums shrink-0 ${
+          isActive ? "text-[#FFCC00] font-bold" : "text-[#8A8A8A]"
         }`}
       >
-        {isActive ? (isPlaying ? "▶" : "❚❚") : index + 1}
+        {index + 1}
       </div>
 
-      {/* Маленькая квадратная обложка */}
+      {/* Строгий квадратный контейнер обложки без чёрных полос */}
       <div
-        className={`w-10 h-10 bg-[#181818] border shrink-0 flex items-center justify-center overflow-hidden ${
+        className={`w-10 h-10 aspect-square bg-[#181818] border shrink-0 flex items-center justify-center overflow-hidden ${
           isActive ? "border-[#FFCC00]" : "border-[#2A2A2A]"
         }`}
       >
@@ -66,7 +66,7 @@ function TrackRow({
           <img
             src={coverUrl}
             alt={track.title}
-            className="w-full h-full object-cover"
+            className="w-full h-full object-cover object-center"
             loading="lazy"
           />
         ) : (

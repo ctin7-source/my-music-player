@@ -10,6 +10,8 @@ import {
   X,
   ArrowLeftRight,
   Waves,
+  Volume2,
+  VolumeX,
 } from "lucide-react";
 
 function SidebarContent({
@@ -32,11 +34,14 @@ function SidebarContent({
   isSyncingNow = false,
   onToggleSyncEnabled,
   onSyncNow,
+  volume = 1,
+  onToggleMute,
   isMobileDrawer,
   onCloseDrawer,
 }) {
   const [isSyncMenuOpen, setIsSyncMenuOpen] = useState(false);
 
+  const isMuted = !Number.isFinite(volume) ? false : volume === 0;
   const isMyActive = activeView.type === "my";
   const isLikedActive = activeView.type === "liked";
   const isYandexWaveActive = activeView.type === "yandex_wave";
@@ -218,65 +223,65 @@ function SidebarContent({
                         ? "bg-[#121212] text-[#FFFFFF] font-medium border-l-2 border-l-[#FFCC00]"
                         : "bg-[#181818] text-[#8A8A8A] hover:text-[#F5F5F5] hover:bg-[#202020]"
                     }`}
-                  >
-                    <span className="flex items-center gap-2 min-w-0">
-                      <User
-                        size={13}
-                        strokeWidth={1.75}
-                        className={
-                          isFriendActive
-                            ? "text-[#FFCC00] shrink-0"
-                            : "shrink-0"
-                        }
-                      />
-                      <span className="truncate">{friend.name}</span>
-                    </span>
-                    <span className="text-[11px] text-[#8A8A8A] tabular-nums shrink-0">
-                      {friend.count}
-                    </span>
-                  </button>
-                );
-              })
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* Нижняя техническая панель: Синхронизация ⇄, Обновить список, Выйти */}
+      {/* Нижняя техническая панель: Синхронизация ⇄ + Звук, Обновить список, Выйти */}
       <div className="flex flex-col border-t border-[#2A2A2A] shrink-0">
-        {/* Кнопка-переключатель «⇄ Синхронизация» */}
-        <button
-          type="button"
-          onClick={() => setIsSyncMenuOpen((prev) => !prev)}
-          title={
-            syncEnabled
-              ? "Синхронизация между устройствами: Вкл"
-              : "Синхронизация между устройствами: Выкл"
-          }
-          className={`flex items-center justify-between gap-2 px-4 py-3 text-xs border-b border-[#2A2A2A] transition-colors ${
-            isSyncMenuOpen
-              ? "bg-[#121212] text-[#FFFFFF]"
-              : "bg-[#181818] text-[#8A8A8A] hover:text-[#F5F5F5] hover:bg-[#202020]"
-          }`}
-        >
-          <span className="flex items-center gap-2.5 min-w-0">
-            <ArrowLeftRight
-              size={14}
-              strokeWidth={1.75}
-              className={
-                syncEnabled ? "text-[#FFCC00] shrink-0" : "text-[#8A8A8A] shrink-0"
-              }
-            />
-            <span className="truncate">Синхронизация</span>
-          </span>
-          <span
-            className={`text-[11px] font-medium shrink-0 ${
-              syncEnabled ? "text-[#FFCC00]" : "text-[#666666]"
+        {/* Строка: переключатель «⇄ Синхронизация» и компактная кнопка звука Вкл/Выкл */}
+        <div className="flex items-stretch border-b border-[#2A2A2A]">
+          <button
+            type="button"
+            onClick={() => setIsSyncMenuOpen((prev) => !prev)}
+            title={
+              syncEnabled
+                ? "Синхронизация между устройствами: Вкл"
+                : "Синхронизация между устройствами: Выкл"
+            }
+            className={`flex-1 min-w-0 flex items-center justify-between gap-2 px-4 py-3 text-xs transition-colors ${
+              isSyncMenuOpen
+                ? "bg-[#121212] text-[#FFFFFF]"
+                : "bg-[#181818] text-[#8A8A8A] hover:text-[#F5F5F5] hover:bg-[#202020]"
             }`}
           >
-            {syncEnabled ? "Вкл" : "Выкл"}
-          </span>
-        </button>
+            <span className="flex items-center gap-2 min-w-0">
+              <ArrowLeftRight
+                size={14}
+                strokeWidth={1.75}
+                className={
+                  syncEnabled
+                    ? "text-[#FFCC00] shrink-0"
+                    : "text-[#8A8A8A] shrink-0"
+                }
+              />
+              <span className="truncate">Синхронизация</span>
+            </span>
+            <span
+              className={`text-[11px] font-medium shrink-0 ${
+                syncEnabled ? "text-[#FFCC00]" : "text-[#666666]"
+              }`}
+            >
+              {syncEnabled ? "Вкл" : "Выкл"}
+            </span>
+          </button>
+
+          {onToggleMute && (
+            <button
+              type="button"
+              onClick={onToggleMute}
+              aria-label={isMuted ? "Включить звук" : "Отключить звук"}
+              title={isMuted ? "Вернуть громкость" : "Отключить звук"}
+              className={`flex items-center justify-center px-3 border-l transition-colors shrink-0 ${
+                isMuted
+                  ? "text-red-500 border-red-500/50 bg-red-500/10 hover:bg-red-500/20"
+                  : "border-[#2A2A2A] bg-[#181818] text-[#FFCC00] hover:bg-[#202020]"
+              }`}
+            >
+              {isMuted ? (
+                <VolumeX size={15} strokeWidth={1.75} />
+              ) : (
+                <Volume2 size={15} strokeWidth={1.75} />
+              )}
+            </button>
+          )}
+        </div>
 
         {/* Компактное меню управления синхронизацией */}
         {isSyncMenuOpen && (
