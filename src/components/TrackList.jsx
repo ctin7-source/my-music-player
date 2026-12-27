@@ -9,13 +9,22 @@ import {
 } from "lucide-react";
 import { getCoverObjectUrl } from "../lib/mediaCache";
 
+// Длительность удержания кнопки скачивания (мс) для открытия окна удаления из IndexedDB
 const LONG_PRESS_MS = 600;
 
+/**
+ * Одна строка трека в списке:
+ * - Порядковый номер (всегда цифра, для активного — жирный жёлтый #FFCC00);
+ * - Строго квадратная обложка (aspect-square object-cover object-center);
+ * - Название и исполнитель;
+ * - Кнопка «Сохранить» для треков из «Моей волны»;
+ * - Кнопка офлайн-скачивания (короткий клик — скачать, удержание 600 мс — удалить из IndexedDB);
+ * - Кнопка лайка («Любимое»).
+ */
 function TrackRow({
   track,
   index,
   isActive,
-  isPlaying,
   isCached,
   isDownloading,
   isYandexWaveTrack,
@@ -32,6 +41,7 @@ function TrackRow({
   const holdStartPosRef = useRef(null);
   const longPressTriggeredRef = useRef(false);
 
+  // Отменяет таймер долгого нажатия
   const cancelLongPress = () => {
     if (holdTimerRef.current) {
       clearTimeout(holdTimerRef.current);
@@ -44,6 +54,7 @@ function TrackRow({
     return () => cancelLongPress();
   }, []);
 
+  // Запускает таймер удержания 600 мс на уже скачанном треке
   const startLongPress = (clientX, clientY) => {
     if (!isCached || isDownloading) return;
     cancelLongPress();
@@ -58,6 +69,7 @@ function TrackRow({
     }, LONG_PRESS_MS);
   };
 
+  // Отменяет долгое нажатие при смещении пальца/курсора (например, при скролле)
   const checkLongPressMove = (clientX, clientY) => {
     if (!holdStartPosRef.current || !holdTimerRef.current) return;
     const dx = Math.abs(clientX - holdStartPosRef.current.x);
@@ -67,8 +79,10 @@ function TrackRow({
     }
   };
 
+  // Загрузка квадратной мини-обложки из кэша или Google Диска
   useEffect(() => {
     let active = true;
+    setCoverUrl(null);
     if (track.drive_cover_id) {
       getCoverObjectUrl(track.drive_cover_id, accessToken).then((url) => {
         if (active && url) setCoverUrl(url);
@@ -113,6 +127,47 @@ function TrackRow({
         ) : (
           <Music
             size={16}
+            className={isActive ? "text-[#FFCC00]" : "text-[#8A8A8A]"}
+          />
+        )}
+      </div>
+
+      {/* Название трека и исполнитель */}
+      <div className="min-w-0 flex-1">
+        <div
+          className={`text-sm truncate ${
+            isActive
+              ? "font-semibold text-[#FFCC00]"
+              : "font-normal text-[#F5F5F5]"
+          }`}
+        >
+          {track.title}
+        </div>
+        <div className="text-xs text-[#8A8A8A] truncate">{track.artist}</div>
+      </div>
+
+      {/* Кнопка «Сохранить» для треков из «Моей волны» (переносит в постоянный раздел ЯНДЕКС -> Мои треки) */}
+      {isYandexWaveTrack && onSaveWaveTrack && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onSaveWaveTrack(track);
+          }}
+          disabled={isSavingWave}
+          aria-label="Сохранить трек в постоянную библиотеку"
+          title="Сохранить в ЯНДЕКС → Мои треки"
+          className="flex items-center gap-1 px-2 py-1.5 bg-[#181818] border border-[#2A2A2A] text-[11px] font-medium text-[#F5F5F5] hover:border-[#FFCC00] hover:text-[#FFCC00] disabled:opacity-50 transition-colors shrink-0"
+        >
+          {isSavingWave ? (
+            <Loader2 size={13} strokeWidth={1.75} className="animate-spin" />
+          ) : (
+            <BookmarkPlus size={13} strokeWidth={1.75} />
+          )}
+          <span className="hidden sm:inline">Сохранить</span>
+        </button>
+      )}
+
       {/* Кнопка офлайн-скачивания в стиле Яндекс Музыки (рядом с сердечком).
           Короткий клик — скачать; удержание 600 мс на скачанном треке — окно удаления из IndexedDB */}
       <button
@@ -157,7 +212,7 @@ function TrackRow({
             longPressTriggeredRef.current = false;
             return;
           }
-          if (!isCached) {
+          if (!isCached && onToggleDownload) {
             onToggleDownload(track);
           }
         }}
@@ -288,7 +343,11 @@ export default function TrackList({
           >
             {isRefreshingWave ? (
               <>
-                <Loader2 size={15} strokeWidth={2.25} className="animate-spin" />
+                <Loader2
+                  size={15}
+                  strokeWidth={2.25}
+                  className="animate-spin"
+                />
                 <span>Обновляем Волну...</span>
               </>
             ) : (

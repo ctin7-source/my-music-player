@@ -336,12 +336,74 @@ export default function App() {
   const blobUrlCacheRef = useRef(new Map());
   const currentSourceUrlRef = useRef(null);
   const loadedTrackIdRef = useRef(null);
-  // Очистка таймера опроса «Моей волны» и оперативного кэша Blob URL при размонтировании
+  const volumeRef = useRef(volume);
+  const lastVolumeRef = useRef(
+    initialVolume > 0 ? initialVolume : DEFAULT_RESTORE_VOLUME
+  );
+  const playRequestIdRef = useRef(0);
+  const playPromiseRef = useRef(null);
+  const isTrackLoadingRef = useRef(false);
+
+  // Ссылки умного перемешивания (70%-ный буфер истории и стек реального возврата «Назад»)
+  const shuffleHistoryRef = useRef([]);
+  const playHistoryRef = useRef([]);
+
+  // Ссылки межплатформенной синхронизации (Supabase Realtime + опрос)
+  const deviceIdRef = useRef(getOrCreateDeviceId());
+  const syncEnabledRef = useRef(syncEnabled);
+  const ownerEmailRef = useRef(ownerEmail);
+  const rawTracksRef = useRef(rawTracks);
+  const currentTrackIdRef = useRef(currentTrackId);
+  const isPlayingRef = useRef(isPlaying);
+  const currentTimeRef = useRef(currentTime);
+  const pendingSeekSecRef = useRef(null);
+  const pendingRemoteSyncRef = useRef(null);
+  const lastAppliedRemoteKeyRef = useRef("");
+  const isApplyingRemoteSyncRef = useRef(false);
+  const hasRestoredInitialPlaybackRef = useRef(false);
+  const seekSyncTimerRef = useRef(null);
+  const applyRemotePlaybackStateRef = useRef(null);
+  const wavePollTimerRef = useRef(null);
+
+  useEffect(() => {
+    ownerEmailRef.current = ownerEmail;
+  }, [ownerEmail]);
+
+  useEffect(() => {
+    rawTracksRef.current = rawTracks;
+  }, [rawTracks]);
+
+  useEffect(() => {
+    currentTrackIdRef.current = currentTrackId;
+  }, [currentTrackId]);
+
+  useEffect(() => {
+    isPlayingRef.current = isPlaying;
+  }, [isPlaying]);
+
+  useEffect(() => {
+    currentTimeRef.current = currentTime;
+  }, [currentTime]);
+
+  useEffect(() => {
+    syncEnabledRef.current = syncEnabled;
+    try {
+      localStorage.setItem(SYNC_ENABLED_STORAGE_KEY, String(syncEnabled));
+    } catch {
+      // Игнорируем ошибку записи localStorage
+    }
+  }, [syncEnabled]);
+
+  // Очистка таймеров и оперативного кэша Blob URL при размонтировании
   useEffect(() => {
     return () => {
       if (wavePollTimerRef.current) {
         clearTimeout(wavePollTimerRef.current);
         wavePollTimerRef.current = null;
+      }
+      if (seekSyncTimerRef.current) {
+        clearTimeout(seekSyncTimerRef.current);
+        seekSyncTimerRef.current = null;
       }
       for (const url of blobUrlCacheRef.current.values()) {
         if (url && url.startsWith("blob:")) {
@@ -817,7 +879,7 @@ export default function App() {
         .filter(
           (t) =>
             normalizeEmail(t.owner_email) === email &&
-            t.source === "yandex_wave"
+            normalizeSource(t.source) === "yandex_wave"
         )
         .map((t) => String(t.id))
     );
@@ -852,7 +914,6 @@ export default function App() {
         attempt += 1;
         const loaded = await loadLibrary(email, { silent: true });
 
-        // Проверяем статус запроса в yandex_wave_requests (если бот его обновляет)
         let reqStatus = "pending";
         try {
           const { data: reqRow } = await supabase
@@ -871,7 +932,7 @@ export default function App() {
           ? loaded.filter(
               (t) =>
                 normalizeEmail(t.owner_email) === email &&
-                t.source === "yandex_wave" &&
+                normalizeSource(t.source) === "yandex_wave" &&
                 !beforeWaveIds.has(String(t.id))
             ).length
           : 0;
@@ -937,12 +998,11 @@ export default function App() {
    */
   const promoteWaveTrackToYandexLikes = useCallback(
     async (track) => {
-      if (!track || track.source !== "yandex_wave") return true;
+      if (!track || normalizeSource(track.source) !== "yandex_wave") return true;
       const trackKey = String(track.id);
 
       setSavingWaveIds((prev) => new Set(prev).add(trackKey));
 
-      // Оптимистично обновляем source в локальном состоянии
       setRawTracks((prev) => {
         const updated = prev.map((t) =>
           String(t.id) === trackKey ? { ...t, source: "yandex_likes" } : t
@@ -990,7 +1050,7 @@ export default function App() {
   // Обработчик кнопки «Сохранить» на строке трека из «Моей волны»
   const handleSaveWaveTrack = useCallback(
     async (track) => {
-      if (!track || track.source !== "yandex_wave") return;
+      if (!track || normalizeSource(track.source) !== "yandex_wave") return;
       const ok = await promoteWaveTrackToYandexLikes(track);
       if (ok) {
         setWaveStatusText(
@@ -1251,6 +1311,26 @@ export default function App() {
   };
 
   // Треки с учётом персонального флага is_liked
+  const tracks = useMemo(() => {
+    return rawTracks.map((t) => ({
+      ...t,
+      is_liked: likedIds.has(t.id),
+    }));
+  }, [rawTracks, likedIds]);
+
+  const currentTrack = useMemo(
+    () => tracks.find((t) => t.id === currentTrackId) || null,
+    [tracks, currentTrackId]
+  );
+
+  const currentUserName = useMemo(() => {
+    const me = allowedUsers.find(
+      (u) => normalizeEmail(u.email) === ownerEmail
+    );
+    if (me) return getUserDisplayName(me);
+    return savedUserName;
+  }, [allowedUsers, ownerEmail, savedUserName]);
+
   // Основной раздел «Мои треки»: СТРОГО только YouTube и ручная загрузка (!source || source === 'youtube')
   const myTracks = useMemo(() => {
     if (!ownerEmail) return [];
@@ -1278,26 +1358,6 @@ export default function App() {
       (t) =>
         normalizeEmail(t.owner_email) === ownerEmail &&
         normalizeSource(t.source) === "yandex_likes"
-    );
-  }, [tracks, ownerEmail]);
-
-  // Раздел ЯНДЕКС -> «Моя волна» (source === 'yandex_wave')
-  const yandexWaveTracks = useMemo(() => {
-    if (!ownerEmail) return [];
-    return tracks.filter(
-      (t) =>
-        normalizeEmail(t.owner_email) === ownerEmail &&
-        t.source === "yandex_wave"
-    );
-  }, [tracks, ownerEmail]);
-
-  // Раздел ЯНДЕКС -> «Мои треки» (source === 'yandex_likes')
-  const yandexLikesTracks = useMemo(() => {
-    if (!ownerEmail) return [];
-    return tracks.filter(
-      (t) =>
-        normalizeEmail(t.owner_email) === ownerEmail &&
-        t.source === "yandex_likes"
     );
   }, [tracks, ownerEmail]);
 
@@ -1538,16 +1598,6 @@ export default function App() {
       }
     },
     [setCachedBlobUrl, applyVolumeWithFade]
-  );
-        } catch {
-          setNeedsDriveReauth(true);
-          throw new Error(
-            "Нужно обновить доступ к Google Диску — нажми «Войти» вверху экрана."
-          );
-        }
-      }
-    },
-    [accessToken, resolveOwnerEmail]
   );
 
   /**
@@ -2315,6 +2365,19 @@ export default function App() {
 
     if (isTrackLoadingRef.current) return;
 
+    // Если активный трек ещё не загружен в <audio> (например, после синхронизации), загружаем его с сохранённой секунды
+    if (
+      !currentSourceUrlRef.current ||
+      String(loadedTrackIdRef.current) !== String(currentTrack.id)
+    ) {
+      const startSec =
+        pendingSeekSecRef.current?.trackId === String(currentTrack.id)
+          ? pendingSeekSecRef.current.positionSec
+          : currentTimeRef.current || 0;
+      playTrack(currentTrack, { startAtSec: startSec });
+      return;
+    }
+
     if (
       !isMobileDevice() &&
       !useFallbackAudioRef.current &&
@@ -2584,7 +2647,7 @@ export default function App() {
     });
 
     // Если ставим лайк треку из «Моей волны» — переносим его в постоянную библиотеку yandex_likes
-    if (nextLiked && track.source === "yandex_wave") {
+    if (nextLiked && normalizeSource(track.source) === "yandex_wave") {
       promoteWaveTrackToYandexLikes(track);
     }
 
@@ -2863,7 +2926,7 @@ export default function App() {
 
   return (
     <div className="fixed inset-0 flex flex-col bg-[#121212] text-[#F5F5F5] overflow-hidden">
-      {/* Основной <audio> для Web Audio API (эквалайзер «Поп» + компрессор) */}
+      {/* Основной <audio> для Web Audio API (эквалайзер «Поп» + компрессор на ПК) */}
       <audio
         ref={primaryAudioRef}
         crossOrigin="anonymous"
@@ -2873,9 +2936,9 @@ export default function App() {
       {/* Резервный <audio> без crossOrigin и Web Audio API для CORS-fallback */}
       <audio ref={fallbackAudioRef} preload="auto" playsInline />
 
-      {/* Мобильная верхняя навигация (< 768px): Меню, Друзья, Синхронизация ⇄, Войти/Выйти + вкладки + ЯНДЕКС */}
+      {/* Мобильная верхняя навигация (< 768px): Меню, Друзья, Синхронизация ⇄, Звук, Войти/Выйти + 2 вкладки */}
       <div className="flex flex-col md:hidden shrink-0 bg-[#181818] border-b border-[#2A2A2A]">
-        {/* Строка 1: ☰ Меню | 👥 Друзья | ⇄ | Войти / Выйти */}
+        {/* Строка 1: ☰ Меню | 👥 Друзья | ⇄ | 🔊 | Войти / Выйти */}
         <header className="flex items-center justify-between gap-2 px-3 py-2 border-b border-[#2A2A2A]">
           <div className="flex items-center gap-1.5 min-w-0">
             <button
@@ -2936,13 +2999,15 @@ export default function App() {
                   ? "Синхронизация между устройствами: Вкл"
                   : "Синхронизация между устройствами: Выкл"
               }
-              className={`flex items-center justify-center p-1.5 border transition-colors ${
+              className={`w-8 h-8 flex items-center justify-center border transition-colors ${
                 isMobileSyncMenuOpen
                   ? "bg-[#242424] border-[#FFCC00]"
                   : "bg-[#121212] border-[#2A2A2A] hover:bg-[#242424]"
               } ${syncEnabled ? "text-[#FFCC00]" : "text-[#8A8A8A]"}`}
             >
               <ArrowLeftRight size={15} strokeWidth={1.75} />
+            </button>
+
             {/* Компактная квадратная кнопка звука Вкл/Выкл (только иконка) между ⇄ и Выйти */}
             <button
               type="button"
@@ -3103,46 +3168,7 @@ export default function App() {
           </div>
         )}
 
-        {/* Строка 2: Быстрые вкладки «Мои треки» и «Любимое» */}
-        <nav className="grid grid-cols-2 border-b border-[#2A2A2A]">
-          <button
-            type="button"
-            onClick={() => handleSelectView({ type: "my" })}
-            className={`flex items-center justify-center gap-2 px-3 py-2.5 text-xs font-medium border-r border-[#2A2A2A] transition-colors ${
-              activeView.type === "my"
-                ? "bg-[#121212] text-[#FFCC00]"
-                : "bg-[#181818] text-[#8A8A8A] hover:text-[#F5F5F5]"
-            }`}
-          >
-            <Music size={14} strokeWidth={1.75} />
-            <span>Мои треки</span>
-            <span className="text-[11px] text-[#8A8A8A] tabular-nums">
-              {myTracks.length}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleSelectView({ type: "liked" })}
-            className={`flex items-center justify-center gap-2 px-3 py-2.5 text-xs font-medium transition-colors ${
-              activeView.type === "liked"
-                ? "bg-[#121212] text-[#FFCC00]"
-                : "bg-[#181818] text-[#8A8A8A] hover:text-[#F5F5F5]"
-            }`}
-          >
-            <Heart size={14} strokeWidth={1.75} />
-            <span>Любимое</span>
-            <span className="text-[11px] text-[#8A8A8A] tabular-nums">
-              {likedTracks.length}
-            </span>
-          </button>
-        </nav>
-
-        {/* Строка 3: Блок «ЯНДЕКС» — «Моя волна» и «Мои треки» */}
-        <nav className="flex items-stretch bg-[#151515]">
-          <span className="flex items-center px-2.5 text-[10px] font-semibold uppercase tracking-wider text-[#FFCC00] border-r border-[#2A2A2A] shrink-0">
-            ЯНДЕКС
-        {/* Строка 2: Быстрые вкладки «Мои треки» и «Любимое» (ЯНДЕКС находится внутри ☰ Меню) */}
+        {/* Строка 2: Быстрые вкладки «Мои треки» и «Любимое» (раздел ЯНДЕКС находится внутри ☰ Меню) */}
         <nav className="grid grid-cols-2">
           <button
             type="button"
