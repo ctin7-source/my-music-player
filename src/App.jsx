@@ -38,6 +38,11 @@ import LyricsView from "./components/LyricsView";
 const FADE_OUT_SECONDS = 4;
 const AUTH_CHECK_TIMEOUT_MS = 3000;
 const MAKEUP_GAIN_VALUE = 1.25;
+const VOLUME_STORAGE_KEY = "player_volume";
+const DEFAULT_RESTORE_VOLUME = 0.7;
+const PLAYBACK_SYNC_INTERVAL_MS = 5000;
+const SEEK_SYNC_DEBOUNCE_MS = 350;
+const DEVICE_ID_STORAGE_KEY = "music_player_device_id";
 
 // Ключи локального кэша метаданных, чтобы список треков открывался и без интернета
 const CACHED_TRACKS_STORAGE_KEY = "offline_tracks_metadata_v1";
@@ -88,6 +93,60 @@ function readJsonFromStorage(key, fallback) {
   }
 }
 
+function getInitialVolume() {
+  try {
+    const raw = localStorage.getItem(VOLUME_STORAGE_KEY);
+    if (raw !== null && raw !== "") {
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 1) {
+        return parsed;
+      }
+    }
+  } catch {
+    // Игнорируем ошибку доступа к localStorage
+  }
+  return isMobileViewport() ? 1 : 0.8;
+}
+
+function getOrCreateDeviceId() {
+  try {
+    const existing = sessionStorage.getItem(DEVICE_ID_STORAGE_KEY);
+    if (existing) return existing;
+    const generated =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `dev_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    sessionStorage.setItem(DEVICE_ID_STORAGE_KEY, generated);
+    return generated;
+  } catch {
+    return `dev_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+  }
+}
+
+function seekAudioSafely(audio, targetTime) {
+  if (!audio) return;
+  const safeTarget = Number.isFinite(targetTime) && targetTime > 0 ? targetTime : 0;
+
+  const applySeek = () => {
+    const dur = audio.duration;
+    const clamped =
+      Number.isFinite(dur) && dur > 0
+        ? Math.max(0, Math.min(safeTarget, Math.max(0, dur - 0.25)))
+        : safeTarget;
+    try {
+      audio.currentTime = clamped;
+    } catch {
+      // Игнорируем временную невозможность перемотки до готовности потока
+    }
+  };
+
+  if (audio.readyState >= 1) {
+    applySeek();
+  } else {
+    audio.addEventListener("loadedmetadata", applySeek, { once: true });
+  }
+}
+
 export default function App() {
   const initialSession = useMemo(() => {
     const s = getSavedSession();
@@ -97,6 +156,8 @@ export default function App() {
     }
     return { ...s, userEmail: validEmail };
   }, []);
+
+  const deviceIdRef = useRef(getOrCreateDeviceId());
 
   const [authStatus, setAuthStatus] = useState(() =>
     initialSession.userEmail ? "allowed" : "unauthenticated"
@@ -144,12 +205,8 @@ export default function App() {
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
 
-  // На мобильном экране (< 768px) всегда громкость 100%
-  const [volume, setVolume] = useState(() => {
-    if (isMobileViewport()) return 1;
-    const saved = Number(localStorage.getItem("player_volume"));
-    return Number.isFinite(saved) && saved >= 0 && saved <= 1 ? saved : 0.8;
-  });
+  // Восстанавливаем сохранённую громкость из localStorage (player_volume)
+  const [volume, setVolume] = useState(() => getInitialVolume());
 
   const [shuffle, setShuffle] = useState(false);
   const [repeatMode, setRepeatMode] = useState("all");
@@ -178,9 +235,12 @@ export default function App() {
   const isCorsFallbackRef = useRef(false);
   const currentSourceUrlRef = useRef(null);
 
+  // Громкость и память громкости до Mute
+  const volumeRef = useRef(volume);
+  const lastVolumeRef = useRef(volume > 0 ? volume : DEFAULT_RESTORE_VOLUME);
+
   // Состояние текущего воспроизведения и умного перемешивания
   const objectUrlRef = useRef(null);
-  const volumeRef = useRef(volume);
   const shuffleRef = useRef(shuffle);
   const activePlaylistRef = useRef([]);
   const shuffleHistoryRef = useRef([]);
@@ -189,10 +249,43 @@ export default function App() {
   const playPromiseRef = useRef(null);
   const isTrackLoadingRef = useRef(false);
 
+  // Ссылки для синхронизации воспроизведения между устройствами (Supabase Realtime)
+  const rawTracksRef = useRef(rawTracks);
+  const currentTrackIdRef = useRef(currentTrackId);
+  const isPlayingRef = useRef(isPlaying);
+  const currentUserEmailRef = useRef(currentUserEmail);
+  const isApplyingRemoteSyncRef = useRef(false);
+  const hasRestoredInitialPlaybackRef = useRef(false);
+  const pendingRemoteSyncRef = useRef(null);
+  const pendingSeekSecRef = useRef(null);
+  const seekSyncTimerRef = useRef(null);
+  const applyRemotePlaybackStateRef = useRef(null);
+
+  useEffect(() => {
+    rawTracksRef.current = rawTracks;
+  }, [rawTracks]);
+
+  useEffect(() => {
+    currentTrackIdRef.current = currentTrackId;
+  }, [currentTrackId]);
+
+  useEffect(() => {
+    isPlayingRef.current = isPlaying;
+  }, [isPlaying]);
+
+  useEffect(() => {
+    currentUserEmailRef.current = currentUserEmail;
+  }, [currentUserEmail]);
+
   useEffect(() => {
     volumeRef.current = volume;
-    if (!isMobileViewport()) {
-      localStorage.setItem("player_volume", String(volume));
+    if (volume > 0) {
+      lastVolumeRef.current = volume;
+    }
+    try {
+      localStorage.setItem(VOLUME_STORAGE_KEY, String(volume));
+    } catch {
+      // Игнорируем ошибку записи localStorage
     }
   }, [volume]);
 
@@ -210,6 +303,34 @@ export default function App() {
     requestPersistentStorage();
     syncCachedTrackIds();
   }, [syncCachedTrackIds]);
+
+  // Отправка актуального состояния воспроизведения в Supabase (playback_state)
+  const pushPlaybackState = useCallback(
+    async ({ trackId, positionSec, playing }) => {
+      const email = normalizeEmail(currentUserEmailRef.current);
+      if (!email || !trackId || isApplyingRemoteSyncRef.current) return;
+
+      const safePos =
+        Number.isFinite(positionSec) && positionSec >= 0 ? positionSec : 0;
+
+      try {
+        await supabase.from("playback_state").upsert(
+          {
+            owner_email: email,
+            track_id: String(trackId),
+            position_sec: safePos,
+            is_playing: Boolean(playing),
+            device_id: deviceIdRef.current,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: "owner_email" }
+        );
+      } catch (err) {
+        console.warn("Не удалось синхронизировать playback_state:", err);
+      }
+    },
+    []
+  );
 
   // Загрузка списка треков, друзей и лайков из Supabase
   const loadLibrary = useCallback(
@@ -517,11 +638,19 @@ export default function App() {
   }, []);
 
   const handleLogout = () => {
+    if (seekSyncTimerRef.current) {
+      clearTimeout(seekSyncTimerRef.current);
+      seekSyncTimerRef.current = null;
+    }
+
     playRequestIdRef.current += 1;
     isTrackLoadingRef.current = false;
     playPromiseRef.current = null;
     isCorsFallbackRef.current = false;
     currentSourceUrlRef.current = null;
+    hasRestoredInitialPlaybackRef.current = false;
+    pendingRemoteSyncRef.current = null;
+    pendingSeekSecRef.current = null;
     shuffleHistoryRef.current = [];
     playHistoryRef.current = [];
     setIsMobileMenuOpen(false);
@@ -705,6 +834,7 @@ export default function App() {
         const compressor = ctx.createDynamicsCompressor();
         compressor.threshold.value = -24;
         compressor.knee.value = 30;
+        compressor.ratio = 6;
         compressor.ratio.value = 6;
         compressor.attack.value = 0.003;
         compressor.release.value = 0.25;
@@ -715,7 +845,7 @@ export default function App() {
 
         // Пользовательская громкость и плавное затухание за 4 секунды до конца
         const outputGain = ctx.createGain();
-        outputGain.gain.value = isMobileViewport() ? 1 : volumeRef.current;
+        outputGain.gain.value = volumeRef.current;
 
         lowShelf.connect(lowMid);
         lowMid.connect(highShelf);
@@ -758,49 +888,59 @@ export default function App() {
     }
   }, []);
 
-  // Плавное затухание за 4 секунды до конца + регулировка громкости
-  const applyVolumeWithFade = useCallback(() => {
-    const audio = audioRef.current;
-    if (!audio) return;
+  // Синхронное применение актуальной громкости и плавного fade-out ко всем <audio> и Web Audio API
+  const applyVolumeWithFade = useCallback(({ immediate = false } = {}) => {
+    const activeAudio = audioRef.current || primaryAudioRef.current;
+    const primaryAudio = primaryAudioRef.current;
+    const fallbackAudio = fallbackAudioRef.current;
 
-    const dur = audio.duration;
-    const cur = audio.currentTime;
     let fadeFactor = 1;
-
-    if (Number.isFinite(dur) && dur > FADE_OUT_SECONDS * 2) {
-      const remaining = dur - cur;
-      if (remaining <= FADE_OUT_SECONDS) {
-        fadeFactor = Math.max(0, remaining / FADE_OUT_SECONDS);
+    if (activeAudio) {
+      const dur = activeAudio.duration;
+      const cur = activeAudio.currentTime;
+      if (Number.isFinite(dur) && dur > FADE_OUT_SECONDS * 2) {
+        const remaining = dur - cur;
+        if (remaining <= FADE_OUT_SECONDS) {
+          fadeFactor = Math.max(0, remaining / FADE_OUT_SECONDS);
+        }
       }
     }
 
-    const baseVolume = volumeRef.current;
+    const baseVolume = Math.max(0, Math.min(1, volumeRef.current));
     const targetLinear = Math.max(0, Math.min(1, baseVolume * fadeFactor));
 
+    // 1. Синхронизируем primaryAudio и цепочку Web Audio API
     if (
       !isCorsFallbackRef.current &&
-      audio === primaryAudioRef.current &&
       outputGainNodeRef.current &&
-      audioCtxRef.current
+      audioCtxRef.current &&
+      boundAudioElRef.current === primaryAudio
     ) {
-      // Держим входной уровень на 1.0, чтобы компрессор корректно выравнивал громкость
-      audio.muted = false;
-      audio.volume = 1;
-      outputGainNodeRef.current.gain.setTargetAtTime(
-        targetLinear,
-        audioCtxRef.current.currentTime,
-        0.04
-      );
-      return;
+      if (primaryAudio) {
+        primaryAudio.muted = false;
+        primaryAudio.volume = 1;
+      }
+      const now = audioCtxRef.current.currentTime;
+      if (immediate) {
+        outputGainNodeRef.current.gain.cancelScheduledValues(now);
+        outputGainNodeRef.current.gain.setValueAtTime(targetLinear, now);
+      } else {
+        outputGainNodeRef.current.gain.setTargetAtTime(targetLinear, now, 0.04);
+      }
+    } else if (primaryAudio) {
+      primaryAudio.muted = baseVolume === 0;
+      primaryAudio.volume = targetLinear;
     }
 
-    // Резервный нативный <audio> (CORS fallback)
-    audio.muted = baseVolume === 0;
-    audio.volume = targetLinear;
+    // 2. Синхронно обновляем резервный fallbackAudio
+    if (fallbackAudio) {
+      fallbackAudio.muted = baseVolume === 0;
+      fallbackAudio.volume = targetLinear;
+    }
   }, []);
 
   useEffect(() => {
-    applyVolumeWithFade();
+    applyVolumeWithFade({ immediate: true });
   }, [volume, applyVolumeWithFade]);
 
   // Синхронизация начальной ссылки audioRef и громкости после входа
@@ -809,37 +949,61 @@ export default function App() {
     if (!audioRef.current && primaryAudioRef.current) {
       audioRef.current = primaryAudioRef.current;
     }
-
-    if (isMobileViewport()) {
-      volumeRef.current = 1;
-      setVolume(1);
-    }
-
-    applyVolumeWithFade();
+    applyVolumeWithFade({ immediate: true });
   }, [authStatus, applyVolumeWithFade]);
 
+  // Изменение громкости с ползунка (с сохранением в localStorage и lastVolumeRef)
+  const handleVolumeChange = useCallback(
+    (nextVol) => {
+      const numeric = Number(nextVol);
+      const clamped = Number.isFinite(numeric)
+        ? Math.max(0, Math.min(1, numeric))
+        : DEFAULT_RESTORE_VOLUME;
+
+      if (clamped > 0) {
+        lastVolumeRef.current = clamped;
+      }
+
+      volumeRef.current = clamped;
+      setVolume(clamped);
+
+      try {
+        localStorage.setItem(VOLUME_STORAGE_KEY, String(clamped));
+      } catch {
+        // Игнорируем ошибку записи localStorage
+      }
+
+      applyVolumeWithFade({ immediate: true });
+    },
+    [applyVolumeWithFade]
+  );
+
+  // Mute / Unmute: запоминает последнюю громкость (> 0) и возвращает именно её, а не 100%
   const handleToggleMute = useCallback(() => {
-    const shouldUnmute = isMobileViewport()
-      ? volumeRef.current < 1
-      : volumeRef.current === 0;
-    const nextVolume = shouldUnmute ? 1 : 0;
+    const currentVol = volumeRef.current;
+    let nextVolume;
+
+    if (currentVol > 0) {
+      lastVolumeRef.current = currentVol;
+      nextVolume = 0;
+    } else {
+      nextVolume =
+        lastVolumeRef.current > 0
+          ? lastVolumeRef.current
+          : DEFAULT_RESTORE_VOLUME;
+    }
 
     volumeRef.current = nextVolume;
     setVolume(nextVolume);
 
-    if (
-      !isCorsFallbackRef.current &&
-      outputGainNodeRef.current &&
-      audioCtxRef.current
-    ) {
-      const now = audioCtxRef.current.currentTime;
-      outputGainNodeRef.current.gain.cancelScheduledValues(now);
-      outputGainNodeRef.current.gain.setValueAtTime(nextVolume, now);
-    } else if (audioRef.current) {
-      audioRef.current.muted = nextVolume === 0;
-      audioRef.current.volume = nextVolume;
+    try {
+      localStorage.setItem(VOLUME_STORAGE_KEY, String(nextVolume));
+    } catch {
+      // Игнорируем ошибку записи localStorage
     }
-  }, []);
+
+    applyVolumeWithFade({ immediate: true });
+  }, [applyVolumeWithFade]);
 
   // Запись трека в стек истории («Назад») и 70%-ный буфер перемешивания
   const recordTrackHistory = useCallback(
@@ -870,55 +1034,62 @@ export default function App() {
   );
 
   // Безопасный CORS-fallback: отключает Web Audio и перезапускает трек на чистом <audio> без crossOrigin
-  const activateCorsFallback = useCallback(async (sourceUrl, requestId) => {
-    const fallbackAudio = fallbackAudioRef.current;
-    const primaryAudio = primaryAudioRef.current;
-    if (!fallbackAudio || !sourceUrl) return;
-    if (isCorsFallbackRef.current) return;
-    if (requestId !== playRequestIdRef.current) return;
-
-    console.warn(
-      "Ошибка загрузки аудио с crossOrigin/Web Audio (CORS) — переключаюсь на обычный <audio> без crossOrigin."
-    );
-
-    isCorsFallbackRef.current = true;
-    audioRef.current = fallbackAudio;
-
-    if (primaryAudio) {
-      primaryAudio.pause();
-      primaryAudio.removeAttribute("src");
-      primaryAudio.load();
-    }
-
-    const effectiveVolume = isMobileViewport() ? 1 : volumeRef.current;
-    fallbackAudio.src = sourceUrl;
-    fallbackAudio.muted = effectiveVolume === 0;
-    fallbackAudio.volume = effectiveVolume;
-
-    try {
-      const playPromise = fallbackAudio.play();
-      playPromiseRef.current = playPromise;
-      if (playPromise !== undefined) {
-        await playPromise;
-      }
-      if (requestId === playRequestIdRef.current) {
-        setIsPlaying(true);
-        setStatusMessage("");
-      }
-    } catch (err) {
+  const activateCorsFallback = useCallback(
+    async (sourceUrl, requestId, resumePositionSec = 0) => {
+      const fallbackAudio = fallbackAudioRef.current;
+      const primaryAudio = primaryAudioRef.current;
+      if (!fallbackAudio || !sourceUrl) return;
+      if (isCorsFallbackRef.current) return;
       if (requestId !== playRequestIdRef.current) return;
-      if (err?.name === "AbortError") return;
-      setIsPlaying(false);
-      setStatusMessage(
-        "Ошибка воспроизведения: " + (err?.message || String(err))
+
+      console.warn(
+        "Ошибка загрузки аудио с crossOrigin/Web Audio (CORS) — переключаюсь на обычный <audio> без crossOrigin."
       );
-    } finally {
-      if (requestId === playRequestIdRef.current) {
-        playPromiseRef.current = null;
-        isTrackLoadingRef.current = false;
+
+      isCorsFallbackRef.current = true;
+      audioRef.current = fallbackAudio;
+
+      if (primaryAudio) {
+        primaryAudio.pause();
+        primaryAudio.removeAttribute("src");
+        primaryAudio.load();
       }
-    }
-  }, []);
+
+      const effectiveVolume = Math.max(0, Math.min(1, volumeRef.current));
+      fallbackAudio.src = sourceUrl;
+      fallbackAudio.muted = effectiveVolume === 0;
+      fallbackAudio.volume = effectiveVolume;
+
+      if (resumePositionSec > 0) {
+        seekAudioSafely(fallbackAudio, resumePositionSec);
+      }
+
+      try {
+        const playPromise = fallbackAudio.play();
+        playPromiseRef.current = playPromise;
+        if (playPromise !== undefined) {
+          await playPromise;
+        }
+        if (requestId === playRequestIdRef.current) {
+          setIsPlaying(true);
+          setStatusMessage("");
+        }
+      } catch (err) {
+        if (requestId !== playRequestIdRef.current) return;
+        if (err?.name === "AbortError") return;
+        setIsPlaying(false);
+        setStatusMessage(
+          "Ошибка воспроизведения: " + (err?.message || String(err))
+        );
+      } finally {
+        if (requestId === playRequestIdRef.current) {
+          playPromiseRef.current = null;
+          isTrackLoadingRef.current = false;
+        }
+      }
+    },
+    []
+  );
 
   /**
    * Загрузка аудио для воспроизведения:
@@ -965,6 +1136,224 @@ export default function App() {
     },
     [accessToken, currentUserEmail]
   );
+
+  /**
+   * Применение удалённого состояния воспроизведения (с другого устройства или при первом входе):
+   * подгружает трек (сначала из IndexedDB, иначе с Google Диска) и ставит на паузу
+   * на точной секунде position_sec.
+   */
+  const applyRemotePlaybackState = useCallback(
+    async (remoteState) => {
+      if (!remoteState || !remoteState.track_id) return;
+
+      const targetTrackId = String(remoteState.track_id);
+      const targetPos =
+        Number.isFinite(Number(remoteState.position_sec)) &&
+        Number(remoteState.position_sec) >= 0
+          ? Number(remoteState.position_sec)
+          : 0;
+
+      const list = rawTracksRef.current || [];
+      const foundTrack = list.find((t) => String(t.id) === targetTrackId);
+
+      // Если список треков ещё не загрузился из Supabase — откладываем применение
+      if (!foundTrack) {
+        pendingRemoteSyncRef.current = remoteState;
+        return;
+      }
+
+      pendingRemoteSyncRef.current = null;
+      const requestId = ++playRequestIdRef.current;
+      isApplyingRemoteSyncRef.current = true;
+      isTrackLoadingRef.current = true;
+
+      try {
+        // Безопасно дожидаемся активного play(), чтобы избежать ошибки Chrome play()/pause()
+        if (playPromiseRef.current) {
+          try {
+            await playPromiseRef.current;
+          } catch {
+            // Игнорируем отменённый play()
+          }
+          playPromiseRef.current = null;
+        }
+
+        if (requestId !== playRequestIdRef.current) return;
+
+        // Если на этом устройстве уже загружен тот же самый трек — просто ставим на паузу и перематываем
+        if (
+          String(currentTrackIdRef.current) === targetTrackId &&
+          currentSourceUrlRef.current &&
+          audioRef.current
+        ) {
+          audioRef.current.pause();
+          seekAudioSafely(audioRef.current, targetPos);
+          setCurrentTime(targetPos);
+          setIsPlaying(false);
+          applyVolumeWithFade({ immediate: true });
+          return;
+        }
+
+        // Останавливаем оба тега <audio> перед подгрузкой нового трека
+        [primaryAudioRef.current, fallbackAudioRef.current].forEach((el) => {
+          if (el) el.pause();
+        });
+
+        setCurrentTrackId(foundTrack.id);
+        setCurrentTime(targetPos);
+        setDuration(Number(foundTrack.duration) || 0);
+        setIsPlaying(false);
+        pendingSeekSecRef.current = {
+          trackId: String(foundTrack.id),
+          positionSec: targetPos,
+        };
+
+        // Пытаемся подгрузить аудио (сначала IndexedDB, иначе Google Диск)
+        let url = null;
+        try {
+          url = await loadAudioWithSilentRefresh(foundTrack);
+        } catch {
+          // Если токен Диска истёк и трек не скачан — оставляем карточку трека и сохранённую секунду;
+          // при нажатии Play трек догрузится и встанет на targetPos через pendingSeekSecRef.
+          currentSourceUrlRef.current = null;
+          return;
+        }
+
+        if (requestId !== playRequestIdRef.current) {
+          if (url && url.startsWith("blob:")) URL.revokeObjectURL(url);
+          return;
+        }
+
+        if (objectUrlRef.current && objectUrlRef.current.startsWith("blob:")) {
+          URL.revokeObjectURL(objectUrlRef.current);
+        }
+        objectUrlRef.current = url.startsWith("blob:") ? url : null;
+        currentSourceUrlRef.current = url;
+
+        const targetAudio = primaryAudioRef.current || fallbackAudioRef.current;
+        if (!targetAudio) return;
+
+        isCorsFallbackRef.current = targetAudio !== primaryAudioRef.current;
+        audioRef.current = targetAudio;
+        targetAudio.src = url;
+        targetAudio.load();
+        seekAudioSafely(targetAudio, targetPos);
+        applyVolumeWithFade({ immediate: true });
+        pendingSeekSecRef.current = null;
+      } finally {
+        if (requestId === playRequestIdRef.current) {
+          isTrackLoadingRef.current = false;
+        }
+        isApplyingRemoteSyncRef.current = false;
+      }
+    },
+    [applyVolumeWithFade, loadAudioWithSilentRefresh]
+  );
+
+  useEffect(() => {
+    applyRemotePlaybackStateRef.current = applyRemotePlaybackState;
+  }, [applyRemotePlaybackState]);
+
+  // Если удалённое событие пришло до загрузки треков — применяем его, как только треки появились
+  useEffect(() => {
+    if (
+      authStatus === "allowed" &&
+      rawTracks.length > 0 &&
+      pendingRemoteSyncRef.current
+    ) {
+      const pending = pendingRemoteSyncRef.current;
+      pendingRemoteSyncRef.current = null;
+      applyRemotePlaybackState(pending);
+    }
+  }, [authStatus, rawTracks, applyRemotePlaybackState]);
+
+  // Первичное восстановление последней позиции из playback_state при открытии плеера
+  useEffect(() => {
+    if (
+      authStatus !== "allowed" ||
+      !isValidEmail(currentUserEmail) ||
+      rawTracks.length === 0 ||
+      hasRestoredInitialPlaybackRef.current
+    ) {
+      return;
+    }
+
+    hasRestoredInitialPlaybackRef.current = true;
+    let active = true;
+    const email = normalizeEmail(currentUserEmail);
+
+    supabase
+      .from("playback_state")
+      .select("*")
+      .eq("owner_email", email)
+      .maybeSingle()
+      .then(({ data, error }) => {
+        if (!active || error || !data || !data.track_id) return;
+        // Если пользователь уже успел сам запустить какой-то трек — не перебиваем его
+        if (
+          currentTrackIdRef.current ||
+          isPlayingRef.current ||
+          playRequestIdRef.current > 0
+        ) {
+          return;
+        }
+        applyRemotePlaybackStateRef.current?.(data);
+      })
+      .catch(() => {
+        // Игнорируем ошибку в офлайне
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [authStatus, currentUserEmail, rawTracks.length]);
+
+  // Подписка на изменения playback_state в реальном времени (Supabase Realtime)
+  useEffect(() => {
+    if (authStatus !== "allowed" || !isValidEmail(currentUserEmail)) return;
+    const email = normalizeEmail(currentUserEmail);
+
+    const channel = supabase
+      .channel(`playback-state-${email}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "playback_state",
+          filter: `owner_email=eq.${email}`,
+        },
+        (payload) => {
+          const row = payload?.new;
+          if (!row || !row.track_id) return;
+          // Игнорируем собственные обновления от текущей вкладки/устройства
+          if (row.device_id === deviceIdRef.current) return;
+          applyRemotePlaybackStateRef.current?.(row);
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [authStatus, currentUserEmail]);
+
+  // Периодическая синхронизация позиции каждые 5 секунд во время воспроизведения
+  useEffect(() => {
+    if (authStatus !== "allowed" || !isPlaying || !currentTrackId) return;
+
+    const timer = setInterval(() => {
+      const audio = audioRef.current;
+      if (!audio || audio.paused || isTrackLoadingRef.current) return;
+      pushPlaybackState({
+        trackId: currentTrackIdRef.current,
+        positionSec: audio.currentTime,
+        playing: true,
+      });
+    }, PLAYBACK_SYNC_INTERVAL_MS);
+
+    return () => clearInterval(timer);
+  }, [authStatus, isPlaying, currentTrackId, pushPlaybackState]);
 
   /**
    * Кнопка скачивания/удаления трека в постоянное хранилище IndexedDB (стиль Яндекс Музыки).
@@ -1057,17 +1446,24 @@ export default function App() {
       const requestId = ++playRequestIdRef.current;
       isTrackLoadingRef.current = true;
       currentSourceUrlRef.current = null;
+
+      // Если есть отложенная стартовая секунда (например, после синхронизации без токена Диска)
+      let startSec = Number.isFinite(options.startTime) ? options.startTime : 0;
+      if (
+        startSec === 0 &&
+        pendingSeekSecRef.current &&
+        pendingSeekSecRef.current.trackId === String(track.id)
+      ) {
+        startSec = pendingSeekSecRef.current.positionSec || 0;
+      }
+      pendingSeekSecRef.current = null;
+
       setCurrentTrackId(track.id);
-      setCurrentTime(0);
-      setDuration(0);
+      setCurrentTime(startSec);
+      setDuration(Number(track.duration) || 0);
       setStatusMessage("");
 
       recordTrackHistory(track.id, options);
-
-      if (isMobileViewport()) {
-        volumeRef.current = 1;
-        setVolume(1);
-      }
 
       // Останавливаем резервный элемент, если прошлый трек играл в fallback-режиме
       if (fallbackAudio) {
@@ -1084,14 +1480,7 @@ export default function App() {
       isCorsFallbackRef.current = !(webAudioReady && primaryAudio);
       audioRef.current = targetAudio;
 
-      const effectiveVolume = isMobileViewport() ? 1 : volumeRef.current;
-      if (isCorsFallbackRef.current) {
-        targetAudio.muted = effectiveVolume === 0;
-        targetAudio.volume = effectiveVolume;
-      } else {
-        targetAudio.muted = false;
-        targetAudio.volume = 1;
-      }
+      applyVolumeWithFade({ immediate: true });
       targetAudio.load();
 
       try {
@@ -1108,37 +1497,19 @@ export default function App() {
         objectUrlRef.current = url.startsWith("blob:") ? url : null;
         currentSourceUrlRef.current = url;
 
-        if (isMobileViewport()) {
-          volumeRef.current = 1;
-          setVolume(1);
+        // 2. Подставляем готовый URL, выставляем актуальную громкость и запускаем воспроизведение
+        targetAudio.src = url;
+        if (startSec > 0) {
+          seekAudioSafely(targetAudio, startSec);
         }
 
-        const currentEffectiveVolume = isMobileViewport()
-          ? 1
-          : volumeRef.current;
-
-        // 2. Подставляем готовый URL, выставляем громкость и запускаем воспроизведение
-        targetAudio.src = url;
         if (
           !isCorsFallbackRef.current &&
-          outputGainNodeRef.current &&
-          audioCtxRef.current
+          audioCtxRef.current?.state === "suspended"
         ) {
-          targetAudio.muted = false;
-          targetAudio.volume = 1;
-          if (audioCtxRef.current.state === "suspended") {
-            await audioCtxRef.current.resume().catch(() => {});
-          }
-          const now = audioCtxRef.current.currentTime;
-          outputGainNodeRef.current.gain.cancelScheduledValues(now);
-          outputGainNodeRef.current.gain.setValueAtTime(
-            currentEffectiveVolume,
-            now
-          );
-        } else {
-          targetAudio.muted = currentEffectiveVolume === 0;
-          targetAudio.volume = currentEffectiveVolume;
+          await audioCtxRef.current.resume().catch(() => {});
         }
+        applyVolumeWithFade({ immediate: true });
 
         const playPromise = targetAudio.play();
         playPromiseRef.current = playPromise;
@@ -1150,6 +1521,13 @@ export default function App() {
         if (requestId !== playRequestIdRef.current) return;
 
         setIsPlaying(true);
+
+        // Отправляем запуск трека в playback_state для других устройств
+        pushPlaybackState({
+          trackId: track.id,
+          positionSec: targetAudio.currentTime || startSec,
+          playing: true,
+        });
       } catch (err) {
         if (requestId !== playRequestIdRef.current) return;
         if (err?.name === "AbortError") return;
@@ -1161,7 +1539,11 @@ export default function App() {
           currentSourceUrlRef.current &&
           (err?.name === "NotSupportedError" || primaryAudio?.error)
         ) {
-          await activateCorsFallback(currentSourceUrlRef.current, requestId);
+          await activateCorsFallback(
+            currentSourceUrlRef.current,
+            requestId,
+            startSec
+          );
           return;
         }
 
@@ -1181,6 +1563,8 @@ export default function App() {
       loadAudioWithSilentRefresh,
       recordTrackHistory,
       activateCorsFallback,
+      applyVolumeWithFade,
+      pushPlaybackState,
     ]
   );
 
@@ -1207,11 +1591,6 @@ export default function App() {
       return;
     }
 
-    if (isMobileViewport() && volumeRef.current === 0) {
-      volumeRef.current = 1;
-      setVolume(1);
-    }
-
     // При клике Play обязательно возобновляем AudioContext, если активна Web Audio цепочка
     if (!isCorsFallbackRef.current && audio === primaryAudioRef.current) {
       ensureAudioGraph();
@@ -1220,7 +1599,7 @@ export default function App() {
       }
     }
 
-    applyVolumeWithFade();
+    applyVolumeWithFade({ immediate: true });
 
     if (audio.paused) {
       try {
@@ -1230,6 +1609,11 @@ export default function App() {
           await playPromise;
         }
         setIsPlaying(true);
+        pushPlaybackState({
+          trackId: currentTrack.id,
+          positionSec: audio.currentTime,
+          playing: true,
+        });
       } catch (err) {
         if (err?.name !== "AbortError") {
           setStatusMessage(
@@ -1250,9 +1634,20 @@ export default function App() {
       if (!isTrackLoadingRef.current) {
         audio.pause();
         setIsPlaying(false);
+        pushPlaybackState({
+          trackId: currentTrack.id,
+          positionSec: audio.currentTime,
+          playing: false,
+        });
       }
     }
-  }, [currentTrack, ensureAudioGraph, applyVolumeWithFade, playTrack]);
+  }, [
+    currentTrack,
+    ensureAudioGraph,
+    applyVolumeWithFade,
+    playTrack,
+    pushPlaybackState,
+  ]);
 
   // Следующий трек (с умным Shuffle и 70%-ным буфером истории)
   const handleNext = useCallback(() => {
@@ -1335,7 +1730,15 @@ export default function App() {
     const audio = audioRef.current;
     if (audio && audio.currentTime > 3) {
       audio.currentTime = 0;
+      setCurrentTime(0);
       applyVolumeWithFade();
+      if (currentTrackIdRef.current) {
+        pushPlaybackState({
+          trackId: currentTrackIdRef.current,
+          positionSec: 0,
+          playing: !audio.paused,
+        });
+      }
       return;
     }
 
@@ -1370,6 +1773,7 @@ export default function App() {
       }
       if (audio) {
         audio.currentTime = 0;
+        setCurrentTime(0);
         applyVolumeWithFade();
       }
       return;
@@ -1385,17 +1789,36 @@ export default function App() {
     currentTrack,
     playTrack,
     applyVolumeWithFade,
+    pushPlaybackState,
   ]);
 
   const handleSeek = useCallback(
     (time) => {
       const audio = audioRef.current;
       if (!audio || isTrackLoadingRef.current) return;
-      audio.currentTime = time;
-      setCurrentTime(time);
+
+      const safeTime = Number.isFinite(time) && time >= 0 ? time : 0;
+      audio.currentTime = safeTime;
+      setCurrentTime(safeTime);
       applyVolumeWithFade();
+
+      // Отложенная отправка перемотки в playback_state, чтобы не спамить при перетаскивании ползунка
+      if (seekSyncTimerRef.current) {
+        clearTimeout(seekSyncTimerRef.current);
+      }
+      const trackId = currentTrackIdRef.current;
+      if (trackId) {
+        seekSyncTimerRef.current = setTimeout(() => {
+          seekSyncTimerRef.current = null;
+          pushPlaybackState({
+            trackId,
+            positionSec: safeTime,
+            playing: isPlayingRef.current,
+          });
+        }, SEEK_SYNC_DEBOUNCE_MS);
+      }
     },
-    [applyVolumeWithFade]
+    [applyVolumeWithFade, pushPlaybackState]
   );
 
   const handleToggleLike = async (track) => {
@@ -1589,7 +2012,8 @@ export default function App() {
         if (el === primaryAudioRef.current && !isCorsFallbackRef.current) {
           activateCorsFallback(
             currentSourceUrlRef.current,
-            playRequestIdRef.current
+            playRequestIdRef.current,
+            el.currentTime || 0
           );
           return;
         }
@@ -1850,7 +2274,7 @@ export default function App() {
           statusMessage={statusMessage}
         />
 
-        <VolumeBar volume={volume} onChange={setVolume} />
+        <VolumeBar volume={volume} onChange={handleVolumeChange} />
       </div>
 
       {/* Нижняя панель управления с плавным прогресс-баром 60 FPS и кнопкой скачивания */}
