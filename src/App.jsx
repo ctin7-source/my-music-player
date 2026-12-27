@@ -10,7 +10,8 @@ import {
   X,
   ArrowLeftRight,
   RefreshCw,
-  Waves,
+  Volume2,
+  VolumeX,
 } from "lucide-react";
 import { supabase } from "./lib/supabase";
 import { cleanTrackMetadata } from "./lib/lyrics";
@@ -43,6 +44,10 @@ const FADE_OUT_SECONDS = 4;
 const AUTH_CHECK_TIMEOUT_MS = 3000;
 const VOLUME_STORAGE_KEY = "player_volume";
 const DEFAULT_RESTORE_VOLUME = 0.7;
+// Потолок громкости на мобильном аудиочипе (убирает клиппинг и хрип на электрогитарах)
+const MOBILE_VOLUME_CAP = 0.82;
+// Максимальное число Blob URL в оперативном кэше сессии
+const MAX_BLOB_CACHE_ENTRIES = 20;
 const PLAYBACK_SYNC_INTERVAL_MS = 3000;
 const SEEK_SYNC_DEBOUNCE_MS = 250;
 const DEVICE_ID_STORAGE_KEY = "music_player_device_id";
@@ -61,8 +66,21 @@ function isMobileViewport() {
   return typeof window !== "undefined" && window.innerWidth < 768;
 }
 
+function isMobileDevice() {
+  if (typeof navigator !== "undefined") {
+    if (/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)) {
+      return true;
+    }
+  }
+  return isMobileViewport();
+}
+
 function normalizeEmail(email) {
   return (email || "").trim().toLowerCase();
+}
+
+function normalizeSource(source) {
+  return (source || "").trim().toLowerCase();
 }
 
 function isValidEmail(email) {
@@ -283,6 +301,9 @@ export default function App() {
   // Офлайн-хранилище IndexedDB: ID скачанных треков и треков в процессе скачивания
   const [cachedIds, setCachedIds] = useState(() => new Set());
   const [downloadingIds, setDownloadingIds] = useState(() => new Set());
+  // Модальное окно подтверждения удаления трека из памяти устройства (по долгому нажатию 600 мс)
+  const [deleteCacheTrack, setDeleteCacheTrack] = useState(null);
+  const [isDeletingCache, setIsDeletingCache] = useState(false);
 
   // Состояние CORS-fallback (true, если текущий трек переключён на резервный <audio> без crossOrigin)
   const [useFallbackAudio, setUseFallbackAudio] = useState(false);
@@ -311,80 +332,98 @@ export default function App() {
 
   // Ссылки состояния воспроизведения, загруженного трека и громкости
   const objectUrlRef = useRef(null);
+  // Оперативный кэш локальных Blob URL (trackId -> blob: URL), чтобы аудио читалось без обрывов HTTP Range
+  const blobUrlCacheRef = useRef(new Map());
   const currentSourceUrlRef = useRef(null);
   const loadedTrackIdRef = useRef(null);
-  const volumeRef = useRef(initialVolume);
-  const lastVolumeRef = useRef(
-    initialVolume > 0 ? initialVolume : DEFAULT_RESTORE_VOLUME
-  );
-  const currentTimeRef = useRef(0);
-  const playRequestIdRef = useRef(0);
-  const playPromiseRef = useRef(null);
-  const isTrackLoadingRef = useRef(false);
-
-  // Умное перемешивание (Shuffle): 70%-ный буфер истории и стек возврата «Назад»
-  const shuffleHistoryRef = useRef([]);
-  const playHistoryRef = useRef([]);
-
-  // Таймер автообновления треков «Моей волны»
-  const wavePollTimerRef = useRef(null);
-
-  // Ссылки для синхронизации воспроизведения между устройствами (Supabase Realtime + опрос)
-  const deviceIdRef = useRef(getOrCreateDeviceId());
-  const rawTracksRef = useRef(rawTracks);
-  const currentTrackIdRef = useRef(currentTrackId);
-  const isPlayingRef = useRef(isPlaying);
-  const ownerEmailRef = useRef(ownerEmail);
-  const syncEnabledRef = useRef(syncEnabled);
-  const isApplyingRemoteSyncRef = useRef(false);
-  const lastAppliedRemoteKeyRef = useRef("");
-  const pendingRemoteSyncRef = useRef(null);
-  const pendingSeekSecRef = useRef(null);
-  const hasRestoredInitialPlaybackRef = useRef(false);
-  const seekSyncTimerRef = useRef(null);
-  const applyRemotePlaybackStateRef = useRef(null);
-
-  useEffect(() => {
-    rawTracksRef.current = rawTracks;
-  }, [rawTracks]);
-
-  useEffect(() => {
-    currentTrackIdRef.current = currentTrackId;
-  }, [currentTrackId]);
-
-  useEffect(() => {
-    isPlayingRef.current = isPlaying;
-  }, [isPlaying]);
-
-  useEffect(() => {
-    currentTimeRef.current = currentTime;
-  }, [currentTime]);
-
-  useEffect(() => {
-    ownerEmailRef.current = ownerEmail;
-  }, [ownerEmail]);
-
-  useEffect(() => {
-    useFallbackAudioRef.current = useFallbackAudio;
-  }, [useFallbackAudio]);
-
-  useEffect(() => {
-    syncEnabledRef.current = syncEnabled;
-    try {
-      localStorage.setItem(SYNC_ENABLED_STORAGE_KEY, String(syncEnabled));
-    } catch {
-      // Игнорируем ошибку записи localStorage
-    }
-  }, [syncEnabled]);
-
-  // Очистка таймера опроса «Моей волны» при размонтировании
+  // Очистка таймера опроса «Моей волны» и оперативного кэша Blob URL при размонтировании
   useEffect(() => {
     return () => {
       if (wavePollTimerRef.current) {
         clearTimeout(wavePollTimerRef.current);
         wavePollTimerRef.current = null;
       }
+      for (const url of blobUrlCacheRef.current.values()) {
+        if (url && url.startsWith("blob:")) {
+          URL.revokeObjectURL(url);
+        }
+      }
+      blobUrlCacheRef.current.clear();
     };
+  }, []);
+
+  // Безопасно освобождает Blob URL только если он не хранится в blobUrlCacheRef
+  const revokeIfNotCached = useCallback((url) => {
+    if (!url || !url.startsWith("blob:")) return;
+    for (const cachedUrl of blobUrlCacheRef.current.values()) {
+      if (cachedUrl === url) return;
+    }
+    URL.revokeObjectURL(url);
+  }, []);
+
+  // Сохраняет Blob URL в оперативный кэш сессии с ограничением размера
+  const setCachedBlobUrl = useCallback((trackId, blobUrl) => {
+    if (!trackId || !blobUrl || !blobUrl.startsWith("blob:")) return;
+    const key = String(trackId);
+    const cache = blobUrlCacheRef.current;
+
+    const prevUrl = cache.get(key);
+    if (prevUrl && prevUrl !== blobUrl) {
+      cache.delete(key);
+      if (currentSourceUrlRef.current !== prevUrl) {
+        URL.revokeObjectURL(prevUrl);
+      }
+    }
+
+    cache.set(key, blobUrl);
+
+    // Если превышен лимит, удаляем самую старую запись (не трогая текущий активный URL)
+    if (cache.size > MAX_BLOB_CACHE_ENTRIES) {
+      for (const [oldKey, oldUrl] of cache.entries()) {
+        if (oldKey === key || oldUrl === currentSourceUrlRef.current) continue;
+        cache.delete(oldKey);
+        URL.revokeObjectURL(oldUrl);
+        if (cache.size <= MAX_BLOB_CACHE_ENTRIES) break;
+      }
+    }
+  }, []);
+
+  // Удаляет конкретный трек из blobUrlCacheRef (и сбрасывает источник, если трек был открыт на паузе)
+  const evictTrackFromBlobCache = useCallback((trackId) => {
+    if (!trackId) return;
+    const key = String(trackId);
+    const cache = blobUrlCacheRef.current;
+    const cachedUrl = cache.get(key);
+
+    if (cachedUrl) {
+      cache.delete(key);
+      const isCurrentlyActiveUrl = currentSourceUrlRef.current === cachedUrl;
+      const activeEl = audioRef.current;
+      const isActivelyPlaying = Boolean(
+        isCurrentlyActiveUrl && activeEl && !activeEl.paused
+      );
+
+      if (isCurrentlyActiveUrl && !isActivelyPlaying) {
+        stopAndClearAudioElement(primaryAudioRef.current);
+        stopAndClearAudioElement(fallbackAudioRef.current);
+        currentSourceUrlRef.current = null;
+        loadedTrackIdRef.current = null;
+        objectUrlRef.current = null;
+        URL.revokeObjectURL(cachedUrl);
+      } else if (!isCurrentlyActiveUrl) {
+        URL.revokeObjectURL(cachedUrl);
+      }
+    }
+  }, []);
+
+  // Полная очистка всех Blob URL (при выходе из аккаунта)
+  const clearAllBlobUrlCache = useCallback(() => {
+    for (const url of blobUrlCacheRef.current.values()) {
+      if (url && url.startsWith("blob:")) {
+        URL.revokeObjectURL(url);
+      }
+    }
+    blobUrlCacheRef.current.clear();
   }, []);
 
   // Возвращает актуальный email владельца из state или localStorage (строго в нижнем регистре)
@@ -424,8 +463,11 @@ export default function App() {
    * Source -> LowShelf (100 Гц, +3.5 дБ) -> Peaking (500 Гц, -1.5 дБ) -> HighShelf (6 кГц, +3.5 дБ)
    * -> DynamicsCompressorNode (threshold -24, knee 30, ratio 6, attack 0.003, release 0.25)
    * -> MakeupGain (1.25) -> OutputGain (плавный fade-out) -> destination.
+   * На мобильных устройствах отключено — звук идёт напрямую через нативный <audio> без треска.
    */
   const ensureAudioGraph = useCallback(() => {
+    if (isMobileDevice()) return false;
+
     const audio = primaryAudioRef.current;
     if (!audio) return false;
 
@@ -497,11 +539,14 @@ export default function App() {
   /**
    * Синхронно применяет актуальную громкость и плавное затухание за 4 сек до конца
    * к обоим тегам <audio> (primaryAudioRef и fallbackAudioRef) и узлу Web Audio.
+   * На мобильных устройствах потолок ограничен 0.82 (убирает цифровой клиппинг электрогитар).
    */
   const applyVolumeWithFade = useCallback(({ immediate = false } = {}) => {
     const activeAudio = audioRef.current;
     const baseVolume = Math.max(0, Math.min(1, volumeRef.current));
     const isMuted = baseVolume === 0;
+    const mobileCeiling = isMobileDevice() ? MOBILE_VOLUME_CAP : 1;
+    const cappedVolume = Math.max(0, Math.min(1, baseVolume * mobileCeiling));
 
     let fadeFactor = 1;
     if (activeAudio && !immediate) {
@@ -515,12 +560,12 @@ export default function App() {
       }
     }
 
-    const effectiveVolume = Math.max(0, Math.min(1, baseVolume * fadeFactor));
+    const effectiveVolume = Math.max(0, Math.min(1, cappedVolume * fadeFactor));
 
     if (primaryAudioRef.current) {
       primaryAudioRef.current.muted = isMuted;
       primaryAudioRef.current.volume = outputGainNodeRef.current
-        ? baseVolume
+        ? cappedVolume
         : effectiveVolume;
     }
     if (fallbackAudioRef.current) {
@@ -1158,6 +1203,7 @@ export default function App() {
     setIsMobileMenuOpen(false);
     setIsMobileFriendsOpen(false);
     setIsMobileSyncMenuOpen(false);
+    setDeleteCacheTrack(null);
     setIsRefreshingWave(false);
     setWaveStatusText("");
 
@@ -1176,9 +1222,10 @@ export default function App() {
     audioRef.current = primaryAudioRef.current;
 
     if (objectUrlRef.current && objectUrlRef.current.startsWith("blob:")) {
-      URL.revokeObjectURL(objectUrlRef.current);
+      revokeIfNotCached(objectUrlRef.current);
       objectUrlRef.current = null;
     }
+    clearAllBlobUrlCache();
 
     logoutGoogle(accessToken);
     localStorage.removeItem(OFFLINE_TRACKS_KEY);
@@ -1204,33 +1251,33 @@ export default function App() {
   };
 
   // Треки с учётом персонального флага is_liked
-  const tracks = useMemo(() => {
-    return rawTracks.map((t) => ({
-      ...t,
-      is_liked: likedIds.has(t.id),
-    }));
-  }, [rawTracks, likedIds]);
-
-  const currentTrack = useMemo(
-    () => tracks.find((t) => String(t.id) === String(currentTrackId)) || null,
-    [tracks, currentTrackId]
-  );
-
-  const currentUserName = useMemo(() => {
-    const me = allowedUsers.find(
-      (u) => normalizeEmail(u.email) === ownerEmail
-    );
-    if (me) return getUserDisplayName(me);
-    return savedUserName;
-  }, [allowedUsers, ownerEmail, savedUserName]);
-
-  // Основной раздел «Мои треки»: только YouTube / ручная загрузка (!source || source === 'youtube')
+  // Основной раздел «Мои треки»: СТРОГО только YouTube и ручная загрузка (!source || source === 'youtube')
   const myTracks = useMemo(() => {
+    if (!ownerEmail) return [];
+    return tracks.filter((t) => {
+      if (normalizeEmail(t.owner_email) !== ownerEmail) return false;
+      const src = normalizeSource(t.source);
+      return !src || src === "youtube";
+    });
+  }, [tracks, ownerEmail]);
+
+  // Раздел ЯНДЕКС -> «Моя волна» (строго source === 'yandex_wave')
+  const yandexWaveTracks = useMemo(() => {
     if (!ownerEmail) return [];
     return tracks.filter(
       (t) =>
         normalizeEmail(t.owner_email) === ownerEmail &&
-        (!t.source || t.source === "youtube")
+        normalizeSource(t.source) === "yandex_wave"
+    );
+  }, [tracks, ownerEmail]);
+
+  // Раздел ЯНДЕКС -> «Мои треки» (строго только треки из Яндекс Музыки: source === 'yandex_likes')
+  const yandexLikesTracks = useMemo(() => {
+    if (!ownerEmail) return [];
+    return tracks.filter(
+      (t) =>
+        normalizeEmail(t.owner_email) === ownerEmail &&
+        normalizeSource(t.source) === "yandex_likes"
     );
   }, [tracks, ownerEmail]);
 
@@ -1368,31 +1415,48 @@ export default function App() {
   }, []);
 
   /**
-   * Загружает аудио для воспроизведения:
-   * 1. Сначала проверяет IndexedDB через getCachedAudio (мгновенно и без интернета).
-   * 2. Если трек не скачан — получает поток с Google Диска (с тихим обновлением токена при 401).
+   * Загружает аудио для воспроизведения в локальный Blob URL (blobUrlCache):
+   * 1. Сначала проверяет оперативный blobUrlCache (мгновенно из памяти без сети).
+   * 2. Затем проверяет постоянный кэш IndexedDB через getCachedAudio (офлайн).
+   * 3. Если трека нет в IndexedDB — скачивает целиком через fetch в Blob (Google Диск),
+   *    сохраняет в blobUrlCache и отдаёт локальный Blob URL (без обрывов HTTP Range на телефоне/VPN).
    */
   const loadAudioWithSilentRefresh = useCallback(
     async (track) => {
       if (!track) throw new Error("Трек не найден");
+      const trackKey = String(track.id);
 
-      // 1. Приоритет — постоянный офлайн-кэш IndexedDB
-      const cachedBlob = await getCachedAudio(track.id);
-      if (cachedBlob) {
-        return URL.createObjectURL(cachedBlob);
+      // 1. Оперативный кэш Blob URL текущей сессии
+      const memBlobUrl = blobUrlCacheRef.current.get(trackKey);
+      if (memBlobUrl) {
+        return memBlobUrl;
       }
 
-      // 2. Если у трека есть прямая ссылка, а ID Google Диска нет
+      // 2. Постоянный офлайн-кэш IndexedDB
+      const cachedBlob = await getCachedAudio(track.id);
+      if (cachedBlob) {
+        const blobUrl = URL.createObjectURL(cachedBlob);
+        setCachedBlobUrl(trackKey, blobUrl);
+        return blobUrl;
+      }
+
+      // 3. Прямая ссылка (если нет drive_audio_id) — фоново догрузим в Blob в playTrack
       if (!track.drive_audio_id && track.audio_url) {
         return track.audio_url;
       }
 
-      // 3. Скачивание потока с Google Диска
+      // 4. Полная загрузка аудиофайла с Google Диска через fetch в Blob -> локальный Blob URL
       const session = getSavedSession();
       let token = accessToken || session.accessToken;
 
       try {
-        return await getAudioObjectUrl(track.id, track.drive_audio_id, token);
+        const blobUrl = await getAudioObjectUrl(
+          track.id,
+          track.drive_audio_id,
+          token
+        );
+        setCachedBlobUrl(trackKey, blobUrl);
+        return blobUrl;
       } catch (err) {
         if (err.message !== "AUTH_REQUIRED" && err.message !== "AUTH_EXPIRED") {
           throw err;
@@ -1402,11 +1466,79 @@ export default function App() {
           const freshToken = await refreshTokenSilently(resolveOwnerEmail());
           setAccessToken(freshToken);
           setNeedsDriveReauth(false);
-          return await getAudioObjectUrl(
+          const blobUrl = await getAudioObjectUrl(
             track.id,
             track.drive_audio_id,
             freshToken
           );
+          setCachedBlobUrl(trackKey, blobUrl);
+          return blobUrl;
+        } catch {
+          setNeedsDriveReauth(true);
+          throw new Error(
+            "Нужно обновить доступ к Google Диску — нажми «Войти» вверху экрана."
+          );
+        }
+      }
+    },
+    [accessToken, resolveOwnerEmail, setCachedBlobUrl]
+  );
+
+  /**
+   * Фоновая догрузка прямой HTTP-ссылки целиком в локальный Blob URL (blobUrlCache),
+   * чтобы перевести воспроизведение из потокового чтения HTTP Range на локальную память телефона.
+   */
+  const upgradeHttpStreamToBlob = useCallback(
+    async (track, remoteUrl, requestId) => {
+      if (!track || !remoteUrl || remoteUrl.startsWith("blob:")) return;
+      const trackKey = String(track.id);
+      if (blobUrlCacheRef.current.has(trackKey)) return;
+
+      try {
+        const res = await fetch(remoteUrl);
+        if (!res.ok) return;
+        const blob = await res.blob();
+        if (!blob || blob.size === 0) return;
+
+        const blobUrl = URL.createObjectURL(blob);
+        setCachedBlobUrl(trackKey, blobUrl);
+
+        // Если этот трек всё ещё активен — бесшовно переключаем <audio> на локальный Blob URL
+        if (
+          requestId !== playRequestIdRef.current ||
+          String(loadedTrackIdRef.current) !== trackKey
+        ) {
+          return;
+        }
+
+        const activeAudio = audioRef.current;
+        if (!activeAudio) return;
+
+        const wasPlaying = !activeAudio.paused;
+        const savedTime = Number.isFinite(activeAudio.currentTime)
+          ? activeAudio.currentTime
+          : 0;
+
+        objectUrlRef.current = blobUrl;
+        currentSourceUrlRef.current = blobUrl;
+        activeAudio.src = blobUrl;
+        activeAudio.load();
+        seekAudioSafely(
+          activeAudio,
+          savedTime,
+          () => requestId === playRequestIdRef.current
+        );
+        applyVolumeWithFade({ immediate: true });
+
+        if (wasPlaying) {
+          activeAudio.play().catch(() => {});
+        }
+      } catch {
+        // Если CORS/сеть не позволили фоновый fetch, продолжаем играть текущий поток
+      }
+    },
+    [setCachedBlobUrl, applyVolumeWithFade]
+  );
         } catch {
           setNeedsDriveReauth(true);
           throw new Error(
@@ -1494,7 +1626,7 @@ export default function App() {
         audioRef.current = primaryAudioRef.current || fallbackAudioRef.current;
 
         if (objectUrlRef.current && objectUrlRef.current.startsWith("blob:")) {
-          URL.revokeObjectURL(objectUrlRef.current);
+          revokeIfNotCached(objectUrlRef.current);
         }
         objectUrlRef.current = null;
         currentSourceUrlRef.current = null;
@@ -1521,7 +1653,7 @@ export default function App() {
         }
 
         if (requestId !== playRequestIdRef.current) {
-          if (url && url.startsWith("blob:")) URL.revokeObjectURL(url);
+          if (url && url.startsWith("blob:")) revokeIfNotCached(url);
           return;
         }
 
@@ -1550,7 +1682,7 @@ export default function App() {
         isApplyingRemoteSyncRef.current = false;
       }
     },
-    [applyVolumeWithFade, loadAudioWithSilentRefresh]
+    [applyVolumeWithFade, loadAudioWithSilentRefresh, revokeIfNotCached]
   );
 
   useEffect(() => {
@@ -1828,7 +1960,49 @@ export default function App() {
   }, [authStatus, syncEnabled, isPlaying, currentTrackId, pushPlaybackState]);
 
   /**
-   * Кнопка скачивания/удаления трека в постоянное хранилище IndexedDB (стиль Яндекс Музыки).
+   * Открытие компактного окна подтверждения удаления трека из IndexedDB (по удержанию 600 мс).
+   */
+  const handleRequestDeleteCache = useCallback(
+    (track) => {
+      if (!track) return;
+      const trackKey = String(track.id);
+      if (downloadingIds.has(trackKey)) return;
+      if (!cachedIds.has(trackKey)) return;
+      setDeleteCacheTrack(track);
+    },
+    [cachedIds, downloadingIds]
+  );
+
+  /**
+   * Подтверждённое удаление трека из офлайн-памяти (IndexedDB) и сброс из blobUrlCache.
+   */
+  const handleConfirmDeleteCache = useCallback(async () => {
+    if (!deleteCacheTrack || isDeletingCache) return;
+    const trackKey = String(deleteCacheTrack.id);
+    setIsDeletingCache(true);
+
+    try {
+      await removeCachedAudio(trackKey);
+      setCachedIds((prev) => {
+        const next = new Set(prev);
+        next.delete(trackKey);
+        return next;
+      });
+      evictTrackFromBlobCache(trackKey);
+      setDeleteCacheTrack(null);
+    } catch (err) {
+      setStatusMessage(
+        "Не удалось удалить трек из памяти устройства: " +
+          (err?.message || String(err))
+      );
+    } finally {
+      setIsDeletingCache(false);
+    }
+  }, [deleteCacheTrack, isDeletingCache, evictTrackFromBlobCache]);
+
+  /**
+   * Кнопка скачивания трека в постоянное хранилище IndexedDB (стиль Яндекс Музыки).
+   * Если трек уже скачан — открывает окно подтверждения удаления, чтобы исключить случайное удаление.
    */
   const handleToggleDownload = useCallback(
     async (track) => {
@@ -1838,18 +2012,7 @@ export default function App() {
       if (downloadingIds.has(trackKey)) return;
 
       if (cachedIds.has(trackKey)) {
-        try {
-          await removeCachedAudio(trackKey);
-          setCachedIds((prev) => {
-            const next = new Set(prev);
-            next.delete(trackKey);
-            return next;
-          });
-        } catch (err) {
-          setStatusMessage(
-            "Не удалось удалить трек из кэша: " + (err?.message || String(err))
-          );
-        }
+        setDeleteCacheTrack(track);
         return;
       }
 
@@ -2026,7 +2189,7 @@ export default function App() {
       const targetAudio = primaryEl || fallbackEl;
       audioRef.current = targetAudio;
 
-      if (targetAudio === primaryEl) {
+      if (!isMobileDevice() && targetAudio === primaryEl) {
         ensureAudioGraph();
       }
       applyVolumeWithFade({ immediate: true });
@@ -2041,12 +2204,12 @@ export default function App() {
         const url = await loadAudioWithSilentRefresh(track);
 
         if (requestId !== playRequestIdRef.current) {
-          if (url && url.startsWith("blob:")) URL.revokeObjectURL(url);
+          if (url && url.startsWith("blob:")) revokeIfNotCached(url);
           return;
         }
 
         if (objectUrlRef.current && objectUrlRef.current.startsWith("blob:")) {
-          URL.revokeObjectURL(objectUrlRef.current);
+          revokeIfNotCached(objectUrlRef.current);
         }
         objectUrlRef.current = url.startsWith("blob:") ? url : null;
         currentSourceUrlRef.current = url;
@@ -2064,6 +2227,7 @@ export default function App() {
         applyVolumeWithFade({ immediate: true });
 
         if (
+          !isMobileDevice() &&
           targetAudio === primaryEl &&
           audioCtxRef.current?.state === "suspended"
         ) {
@@ -2085,6 +2249,11 @@ export default function App() {
           positionSec: targetAudio.currentTime || targetStartSec,
           playing: true,
         });
+
+        // Если трек стартовал с прямой HTTP-ссылки (не blob:), фоново скачиваем целиком в Blob URL
+        if (!url.startsWith("blob:")) {
+          upgradeHttpStreamToBlob(track, url, requestId);
+        }
       } catch (err) {
         if (requestId !== playRequestIdRef.current) return;
         if (err?.name === "AbortError") return;
@@ -2117,6 +2286,8 @@ export default function App() {
       ensureAudioGraph,
       applyVolumeWithFade,
       loadAudioWithSilentRefresh,
+      upgradeHttpStreamToBlob,
+      revokeIfNotCached,
       activateCorsFallback,
       pushPlaybackState,
     ]
@@ -2145,18 +2316,10 @@ export default function App() {
     if (isTrackLoadingRef.current) return;
 
     if (
-      !currentSourceUrlRef.current ||
-      String(loadedTrackIdRef.current) !== String(currentTrack.id)
+      !isMobileDevice() &&
+      !useFallbackAudioRef.current &&
+      audio === primaryAudioRef.current
     ) {
-      const resumeAt =
-        pendingSeekSecRef.current?.trackId === String(currentTrack.id)
-          ? pendingSeekSecRef.current.positionSec
-          : currentTimeRef.current || 0;
-      playTrack(currentTrack, { startAtSec: resumeAt });
-      return;
-    }
-
-    if (!useFallbackAudioRef.current && audio === primaryAudioRef.current) {
       ensureAudioGraph();
       if (audioCtxRef.current?.state === "suspended") {
         audioCtxRef.current.resume().catch(() => {});
@@ -2780,6 +2943,25 @@ export default function App() {
               } ${syncEnabled ? "text-[#FFCC00]" : "text-[#8A8A8A]"}`}
             >
               <ArrowLeftRight size={15} strokeWidth={1.75} />
+            {/* Компактная квадратная кнопка звука Вкл/Выкл (только иконка) между ⇄ и Выйти */}
+            <button
+              type="button"
+              onClick={handleToggleMute}
+              aria-label={volume === 0 ? "Включить звук" : "Отключить звук"}
+              title={
+                volume === 0 ? "Вернуть сохранённую громкость" : "Отключить звук"
+              }
+              className={`w-8 h-8 flex items-center justify-center border transition-colors ${
+                volume === 0
+                  ? "text-red-500 border-red-500/50 bg-red-500/10 hover:bg-red-500/20"
+                  : "bg-[#121212] border-[#2A2A2A] text-[#FFCC00] hover:bg-[#242424]"
+              }`}
+            >
+              {volume === 0 ? (
+                <VolumeX size={15} strokeWidth={1.75} />
+              ) : (
+                <Volume2 size={15} strokeWidth={1.75} />
+              )}
             </button>
 
             {(!accessToken || needsDriveReauth) && (
@@ -2960,37 +3142,37 @@ export default function App() {
         <nav className="flex items-stretch bg-[#151515]">
           <span className="flex items-center px-2.5 text-[10px] font-semibold uppercase tracking-wider text-[#FFCC00] border-r border-[#2A2A2A] shrink-0">
             ЯНДЕКС
-          </span>
-
+        {/* Строка 2: Быстрые вкладки «Мои треки» и «Любимое» (ЯНДЕКС находится внутри ☰ Меню) */}
+        <nav className="grid grid-cols-2">
           <button
             type="button"
-            onClick={() => handleSelectView({ type: "yandex_wave" })}
-            className={`flex-1 flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-medium border-r border-[#2A2A2A] transition-colors ${
-              activeView.type === "yandex_wave"
+            onClick={() => handleSelectView({ type: "my" })}
+            className={`flex items-center justify-center gap-2 px-3 py-2.5 text-xs font-medium border-r border-[#2A2A2A] transition-colors ${
+              activeView.type === "my"
                 ? "bg-[#121212] text-[#FFCC00]"
                 : "bg-[#181818] text-[#8A8A8A] hover:text-[#F5F5F5]"
             }`}
           >
-            <Waves size={13} strokeWidth={1.75} className="shrink-0" />
-            <span className="truncate">Моя волна</span>
+            <Music size={14} strokeWidth={1.75} />
+            <span>Мои треки</span>
             <span className="text-[11px] text-[#8A8A8A] tabular-nums">
-              {yandexWaveTracks.length}
+              {myTracks.length}
             </span>
           </button>
 
           <button
             type="button"
-            onClick={() => handleSelectView({ type: "yandex_likes" })}
-            className={`flex-1 flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-medium transition-colors ${
-              activeView.type === "yandex_likes"
+            onClick={() => handleSelectView({ type: "liked" })}
+            className={`flex items-center justify-center gap-2 px-3 py-2.5 text-xs font-medium transition-colors ${
+              activeView.type === "liked"
                 ? "bg-[#121212] text-[#FFCC00]"
                 : "bg-[#181818] text-[#8A8A8A] hover:text-[#F5F5F5]"
             }`}
           >
-            <Music size={13} strokeWidth={1.75} className="shrink-0" />
-            <span className="truncate">Мои треки</span>
+            <Heart size={14} strokeWidth={1.75} />
+            <span>Любимое</span>
             <span className="text-[11px] text-[#8A8A8A] tabular-nums">
-              {yandexLikesTracks.length}
+              {likedTracks.length}
             </span>
           </button>
         </nav>
@@ -3018,6 +3200,8 @@ export default function App() {
           isSyncingNow={isSyncingNow}
           onToggleSyncEnabled={handleToggleSyncEnabled}
           onSyncNow={handleSyncNow}
+          volume={volume}
+          onToggleMute={handleToggleMute}
           isMobileOpen={isMobileMenuOpen}
           onCloseMobile={() => setIsMobileMenuOpen(false)}
         />
@@ -3043,6 +3227,7 @@ export default function App() {
           onSelectTrack={handleSelectTrack}
           onToggleLike={handleToggleLike}
           onToggleDownload={handleToggleDownload}
+          onRequestDeleteCache={handleRequestDeleteCache}
           statusMessage={statusMessage}
         />
 
@@ -3098,6 +3283,50 @@ export default function App() {
           onClose={() => setIsLyricsOpen(false)}
           onLyricsLoaded={handleLyricsLoaded}
         />
+      )}
+
+      {/* Компактное всплывающее подтверждение удаления трека из памяти устройства (IndexedDB) */}
+      {deleteCacheTrack && (
+        <div
+          onClick={() => !isDeletingCache && setDeleteCacheTrack(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#000000]/75 p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            className="w-full max-w-sm bg-[#181818] border border-[#2A2A2A] p-5 space-y-4"
+          >
+            <div className="space-y-1.5">
+              <h2 className="text-sm font-semibold text-[#FFFFFF] leading-snug">
+                Удалить «{deleteCacheTrack.title}» из памяти устройства?
+              </h2>
+              <p className="text-xs text-[#8A8A8A]">
+                Трек останется в облачной библиотеке, но для прослушивания
+                офлайн его потребуется скачать заново.
+              </p>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setDeleteCacheTrack(null)}
+                disabled={isDeletingCache}
+                className="px-4 py-2 text-xs font-medium bg-[#121212] border border-[#2A2A2A] text-[#F5F5F5] hover:bg-[#242424] disabled:opacity-50 transition-colors"
+              >
+                Отмена
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDeleteCache}
+                disabled={isDeletingCache}
+                className="px-4 py-2 text-xs font-semibold bg-red-600 border border-red-600 text-[#FFFFFF] hover:bg-red-500 disabled:opacity-50 transition-colors"
+              >
+                {isDeletingCache ? "Удаление..." : "Удалить"}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

@@ -291,8 +291,8 @@ function SidebarContent({
               type="button"
               onClick={onToggleMute}
               aria-label={isMuted ? "Включить звук" : "Отключить звук"}
-              title={isMuted ? "Вернуть громкость" : "Отключить звук"}
-              className={`flex items-center justify-center px-3 border-l transition-colors shrink-0 ${
+              title={isMuted ? "Вернуть сохранённую громкость" : "Отключить звук"}
+              className={`w-11 flex items-center justify-center border-l transition-colors shrink-0 ${
                 isMuted
                   ? "text-red-500 border-red-500/50 bg-red-500/10 hover:bg-red-500/20"
                   : "border-[#2A2A2A] bg-[#181818] text-[#FFCC00] hover:bg-[#202020]"

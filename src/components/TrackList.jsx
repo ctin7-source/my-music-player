@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Heart,
   Music,
@@ -8,6 +8,8 @@ import {
   BookmarkPlus,
 } from "lucide-react";
 import { getCoverObjectUrl } from "../lib/mediaCache";
+
+const LONG_PRESS_MS = 600;
 
 function TrackRow({
   track,
@@ -22,9 +24,48 @@ function TrackRow({
   onSelect,
   onToggleLike,
   onToggleDownload,
+  onRequestDeleteCache,
   onSaveWaveTrack,
 }) {
   const [coverUrl, setCoverUrl] = useState(null);
+  const holdTimerRef = useRef(null);
+  const holdStartPosRef = useRef(null);
+  const longPressTriggeredRef = useRef(false);
+
+  const cancelLongPress = () => {
+    if (holdTimerRef.current) {
+      clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+    holdStartPosRef.current = null;
+  };
+
+  useEffect(() => {
+    return () => cancelLongPress();
+  }, []);
+
+  const startLongPress = (clientX, clientY) => {
+    if (!isCached || isDownloading) return;
+    cancelLongPress();
+    longPressTriggeredRef.current = false;
+    holdStartPosRef.current = { x: clientX, y: clientY };
+    holdTimerRef.current = setTimeout(() => {
+      holdTimerRef.current = null;
+      longPressTriggeredRef.current = true;
+      if (onRequestDeleteCache) {
+        onRequestDeleteCache(track);
+      }
+    }, LONG_PRESS_MS);
+  };
+
+  const checkLongPressMove = (clientX, clientY) => {
+    if (!holdStartPosRef.current || !holdTimerRef.current) return;
+    const dx = Math.abs(clientX - holdStartPosRef.current.x);
+    const dy = Math.abs(clientY - holdStartPosRef.current.y);
+    if (dx > 8 || dy > 8) {
+      cancelLongPress();
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -72,70 +113,70 @@ function TrackRow({
         ) : (
           <Music
             size={16}
-            className={isActive ? "text-[#FFCC00]" : "text-[#8A8A8A]"}
-          />
-        )}
-      </div>
-
-      {/* Название и исполнитель */}
-      <div className="min-w-0 flex-1">
-        <div
-          className={`text-sm truncate ${
-            isActive
-              ? "font-semibold text-[#FFCC00]"
-              : "font-normal text-[#F5F5F5]"
-          }`}
-        >
-          {track.title}
-        </div>
-        <div className="text-xs text-[#8A8A8A] truncate">{track.artist}</div>
-      </div>
-
-      {/* Кнопка «Сохранить» для треков из «Моей волны» (переносит в source: 'yandex_likes') */}
-      {isYandexWaveTrack && onSaveWaveTrack && (
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onSaveWaveTrack(track);
-          }}
-          disabled={isSavingWave}
-          aria-label="Сохранить трек в постоянную библиотеку"
-          title="Сохранить трек из Волны в постоянную библиотеку ЯНДЕКС"
-          className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium bg-[#181818] border border-[#2A2A2A] text-[#FFCC00] hover:bg-[#FFCC00] hover:text-[#000000] hover:border-[#FFCC00] disabled:opacity-50 transition-colors shrink-0"
-        >
-          {isSavingWave ? (
-            <Loader2 size={13} strokeWidth={2} className="animate-spin" />
-          ) : (
-            <BookmarkPlus size={13} strokeWidth={2} />
-          )}
-          <span className="hidden sm:inline">Сохранить</span>
-        </button>
-      )}
-
-      {/* Кнопка офлайн-скачивания в стиле Яндекс Музыки (рядом с сердечком) */}
+      {/* Кнопка офлайн-скачивания в стиле Яндекс Музыки (рядом с сердечком).
+          Короткий клик — скачать; удержание 600 мс на скачанном треке — окно удаления из IndexedDB */}
       <button
         type="button"
+        onPointerDown={(e) => {
+          e.stopPropagation();
+          if (e.pointerType === "touch") return;
+          startLongPress(e.clientX, e.clientY);
+        }}
+        onPointerMove={(e) => {
+          if (e.pointerType === "touch") return;
+          checkLongPressMove(e.clientX, e.clientY);
+        }}
+        onPointerUp={(e) => {
+          e.stopPropagation();
+          cancelLongPress();
+        }}
+        onPointerLeave={cancelLongPress}
+        onPointerCancel={cancelLongPress}
+        onTouchStart={(e) => {
+          e.stopPropagation();
+          const touch = e.touches?.[0];
+          if (touch) {
+            startLongPress(touch.clientX, touch.clientY);
+          }
+        }}
+        onTouchMove={(e) => {
+          const touch = e.touches?.[0];
+          if (touch) {
+            checkLongPressMove(touch.clientX, touch.clientY);
+          }
+        }}
+        onTouchEnd={(e) => {
+          e.stopPropagation();
+          cancelLongPress();
+        }}
+        onTouchCancel={cancelLongPress}
+        onContextMenu={(e) => e.preventDefault()}
         onClick={(e) => {
           e.stopPropagation();
-          onToggleDownload(track);
+          if (longPressTriggeredRef.current) {
+            longPressTriggeredRef.current = false;
+            return;
+          }
+          if (!isCached) {
+            onToggleDownload(track);
+          }
         }}
         disabled={isDownloading}
         aria-label={
           isDownloading
             ? "Загрузка трека"
             : isCached
-            ? "Удалить трек из офлайн-кэша"
+            ? "Трек скачан (удерживайте для удаления из памяти устройства)"
             : "Скачать трек для офлайна"
         }
         title={
           isDownloading
             ? "Загрузка в офлайн-хранилище..."
             : isCached
-            ? "Скачан в IndexedDB (нажмите, чтобы удалить)"
+            ? "Скачан в память устройства (удерживайте 0.6 сек для удаления)"
             : "Скачать для прослушивания офлайн"
         }
-        className={`p-2 transition-colors shrink-0 disabled:cursor-wait ${
+        className={`p-2 transition-colors shrink-0 select-none touch-manipulation disabled:cursor-wait ${
           isDownloading
             ? "text-[#F5F5F5]"
             : isCached
@@ -196,6 +237,7 @@ export default function TrackList({
   onSelectTrack,
   onToggleLike,
   onToggleDownload,
+  onRequestDeleteCache,
   statusMessage,
 }) {
   return (
@@ -293,6 +335,7 @@ export default function TrackList({
               onSelect={onSelectTrack}
               onToggleLike={onToggleLike}
               onToggleDownload={onToggleDownload}
+              onRequestDeleteCache={onRequestDeleteCache}
               onSaveWaveTrack={onSaveWaveTrack}
             />
           ))
