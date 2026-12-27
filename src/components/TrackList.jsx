@@ -39,17 +39,25 @@ function TrackRow({
       onClick={() => onSelect(track)}
       className={`group flex items-center gap-3 px-3 md:px-4 py-2.5 border-b border-[#2A2A2A] cursor-pointer select-none transition-colors ${
         isActive
-          ? "bg-[#181818] text-[#FFFFFF]"
-          : "bg-[#0F0F0F] hover:bg-[#181818] text-[#F5F5F5]"
+          ? "bg-[#181818] text-[#FFCC00] border-l-2 border-l-[#FFCC00]"
+          : "bg-[#121212] hover:bg-[#181818] text-[#F5F5F5]"
       }`}
     >
-      {/* Номер или индикатор активности */}
-      <div className="w-6 text-right text-xs tabular-nums text-[#8A8A8A] shrink-0">
+      {/* Номер или индикатор активности с жёлтым акцентом Яндекс Музыки */}
+      <div
+        className={`w-6 text-right text-xs tabular-nums shrink-0 ${
+          isActive ? "text-[#FFCC00] font-semibold" : "text-[#8A8A8A]"
+        }`}
+      >
         {isActive ? (isPlaying ? "▶" : "❚❚") : index + 1}
       </div>
 
       {/* Маленькая квадратная обложка */}
-      <div className="w-10 h-10 bg-[#181818] border border-[#2A2A2A] shrink-0 flex items-center justify-center overflow-hidden">
+      <div
+        className={`w-10 h-10 bg-[#181818] border shrink-0 flex items-center justify-center overflow-hidden ${
+          isActive ? "border-[#FFCC00]" : "border-[#2A2A2A]"
+        }`}
+      >
         {coverUrl ? (
           <img
             src={coverUrl}
@@ -58,7 +66,10 @@ function TrackRow({
             loading="lazy"
           />
         ) : (
-          <Music size={16} className="text-[#8A8A8A]" />
+          <Music
+            size={16}
+            className={isActive ? "text-[#FFCC00]" : "text-[#8A8A8A]"}
+          />
         )}
       </div>
 
@@ -67,7 +78,7 @@ function TrackRow({
         <div
           className={`text-sm truncate ${
             isActive
-              ? "font-semibold text-[#FFFFFF]"
+              ? "font-semibold text-[#FFCC00]"
               : "font-normal text-[#F5F5F5]"
           }`}
         >
@@ -151,7 +162,7 @@ export default function TrackList({
   statusMessage,
 }) {
   return (
-    <main className="flex-1 flex flex-col min-w-0 bg-[#0F0F0F] overflow-hidden">
+    <main className="flex-1 flex flex-col min-w-0 bg-[#121212] overflow-hidden">
       {/* Аккуратная плашка обновления токена (вместо сброса на экран входа) */}
       {needsDriveReauth && (
         <div className="flex items-center justify-between gap-3 px-4 py-2.5 bg-[#181818] border-b border-[#2A2A2A] text-xs">
@@ -162,7 +173,7 @@ export default function TrackList({
             type="button"
             onClick={onReauthDrive}
             disabled={isReauthingDrive}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-[#0F0F0F] border border-[#2A2A2A] text-[#FFFFFF] hover:bg-[#202020] disabled:opacity-50 shrink-0 transition-colors"
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-[#FFCC00] text-[#000000] font-medium hover:bg-[#FFD633] disabled:opacity-50 shrink-0 transition-colors"
           >
             <RefreshCw
               size={12}

@@ -41,6 +41,7 @@ export default function PlayerBar({
   onPrev,
   onNext,
   onSeek,
+  onSeekCommit,
   onToggleMute,
   onToggleShuffle,
   onCycleRepeat,
@@ -57,8 +58,7 @@ export default function PlayerBar({
   const thumbRef = useRef(null);
   const timeTextRef = useRef(null);
   const isDraggingRef = useRef(false);
-
-  useEffect(() => {
+  const lastDragTimeRef = useRef(null);
     let active = true;
     setCoverUrl(null);
     if (track?.drive_cover_id) {
@@ -153,6 +153,7 @@ export default function PlayerBar({
     }
 
     isDraggingRef.current = true;
+    lastDragTimeRef.current = calc.time;
     setIsDragging(true);
     paintProgress(calc.time, calc.dur);
     onSeek(calc.time);
@@ -163,14 +164,20 @@ export default function PlayerBar({
     const calc = computeTimeFromClientX(e.clientX);
     if (!calc) return;
 
+    lastDragTimeRef.current = calc.time;
     paintProgress(calc.time, calc.dur);
     onSeek(calc.time);
   };
 
   const handleBarPointerEnd = () => {
     if (!isDraggingRef.current) return;
+    const committedTime = lastDragTimeRef.current;
     isDraggingRef.current = false;
+    lastDragTimeRef.current = null;
     setIsDragging(false);
+    if (onSeekCommit && Number.isFinite(committedTime)) {
+      onSeekCommit(committedTime);
+    }
   };
 
   const volumePercent = Math.round((Number.isFinite(volume) ? volume : 1) * 100);
@@ -178,8 +185,8 @@ export default function PlayerBar({
   const isBarActive = isHoveringBar || isDragging;
 
   return (
-    <footer className="bg-[#181818] border-t border-[#2A2A2A] px-3 md:px-4 py-2.5 shrink-0 select-none">
-      {/* Кастомный плавный прогресс-бар в стиле YouTube (60 FPS) */}
+    <footer className="bg-[#1E1E1E] border-t border-[#2A2A2A] px-3 md:px-4 py-2.5 shrink-0 select-none">
+      {/* Плавный прогресс-бар в стиле Яндекс Музыки / YouTube (60 FPS) с жёлтым заполнением #FFCC00 */}
       <div className="flex items-center gap-3 mb-2">
         <span
           ref={timeTextRef}
@@ -207,21 +214,21 @@ export default function PlayerBar({
         >
           {/* Плоская дорожка прогресса */}
           <div
-            className={`relative w-full bg-[#2A2A2A] transition-[height] duration-100 ${
+            className={`relative w-full bg-[#2A2A2A] rounded-full transition-[height] duration-100 ${
               isBarActive ? "h-1.5" : "h-1"
             }`}
           >
-            {/* Яркая заполненная полоса */}
+            {/* Фирменная жёлтая полоса заполнения (#FFCC00) */}
             <div
               ref={fillRef}
-              className="absolute inset-y-0 left-0 bg-[#FFFFFF]"
+              className="absolute inset-y-0 left-0 bg-[#FFCC00] rounded-full"
               style={{ width: "0%" }}
             />
 
-            {/* Круглый плавный бегунок (увеличивается при наведении / удержании) */}
+            {/* Круглый плавный бегунок #FFCC00 (увеличивается при наведении / удержании) */}
             <div
               ref={thumbRef}
-              className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-3 h-3 rounded-full bg-[#FFFFFF] pointer-events-none transition-transform duration-100 ${
+              className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-3 h-3 rounded-full bg-[#FFCC00] pointer-events-none transition-transform duration-100 ${
                 !track
                   ? "opacity-0"
                   : isDragging
@@ -250,7 +257,7 @@ export default function PlayerBar({
           title="Открыть текст песни"
           className="order-1 flex items-center gap-3 min-w-0 flex-1 text-left disabled:opacity-50"
         >
-          <div className="w-11 h-11 bg-[#0F0F0F] border border-[#2A2A2A] shrink-0 flex items-center justify-center overflow-hidden">
+          <div className="w-11 h-11 bg-[#121212] border border-[#2A2A2A] shrink-0 flex items-center justify-center overflow-hidden">
             {coverUrl ? (
               <img
                 src={coverUrl}
@@ -271,14 +278,14 @@ export default function PlayerBar({
           </div>
         </button>
 
-        {/* Центральные кнопки воспроизведения */}
-        <div className="order-3 md:order-2 w-full md:w-auto flex items-center justify-center gap-2 pt-2 md:pt-0 border-t md:border-t-0 border-[#2A2A2A] shrink-0">
+        {/* Центральные кнопки воспроизведения с фирменной круглой жёлтой кнопкой Play/Pause */}
+        <div className="order-3 md:order-2 w-full md:w-auto flex items-center justify-center gap-2.5 pt-2 md:pt-0 border-t md:border-t-0 border-[#2A2A2A] shrink-0">
           <button
             type="button"
             onClick={onToggleShuffle}
             aria-label="Перемешивание"
             className={`p-2 transition-colors ${
-              shuffle ? "text-[#FFFFFF]" : "text-[#8A8A8A] hover:text-[#F5F5F5]"
+              shuffle ? "text-[#FFCC00]" : "text-[#8A8A8A] hover:text-[#F5F5F5]"
             }`}
           >
             <Shuffle size={16} strokeWidth={1.75} />
@@ -299,12 +306,17 @@ export default function PlayerBar({
             onClick={onTogglePlay}
             disabled={!track}
             aria-label={isPlaying ? "Пауза" : "Воспроизвести"}
-            className="w-9 h-9 flex items-center justify-center bg-[#FFFFFF] text-[#0F0F0F] hover:bg-[#E0E0E0] disabled:opacity-40 transition-colors"
+            className="w-11 h-11 rounded-full flex items-center justify-center bg-[#FFCC00] text-[#000000] hover:bg-[#FFD633] disabled:opacity-40 transition-colors"
           >
             {isPlaying ? (
-              <Pause size={18} strokeWidth={2} />
+              <Pause size={20} strokeWidth={2.25} fill="#000000" />
             ) : (
-              <Play size={18} strokeWidth={2} className="ml-0.5" />
+              <Play
+                size={20}
+                strokeWidth={2.25}
+                fill="#000000"
+                className="ml-0.5"
+              />
             )}
           </button>
 
@@ -324,7 +336,7 @@ export default function PlayerBar({
             aria-label="Повтор"
             className={`p-2 transition-colors ${
               repeatMode !== "off"
-                ? "text-[#FFFFFF]"
+                ? "text-[#FFCC00]"
                 : "text-[#8A8A8A] hover:text-[#F5F5F5]"
             }`}
           >
@@ -341,18 +353,18 @@ export default function PlayerBar({
           <button
             type="button"
             onClick={onToggleMute}
-            aria-label={isMuted ? "Включить звук 100%" : "Отключить звук"}
-            title={isMuted ? "Включить звук (100%)" : "Отключить звук"}
-            className={`flex items-center gap-1 px-2 py-1.5 bg-[#0F0F0F] border border-[#2A2A2A] text-xs tabular-nums transition-colors ${
+            aria-label={isMuted ? "Включить звук" : "Отключить звук"}
+            title={isMuted ? "Вернуть громкость" : "Отключить звук"}
+            className={`flex items-center gap-1 px-2 py-1.5 bg-[#121212] border border-[#2A2A2A] text-xs tabular-nums transition-colors ${
               isMuted
                 ? "text-[#8A8A8A] hover:text-[#FFFFFF]"
-                : "text-[#FFFFFF] hover:bg-[#202020]"
+                : "text-[#FFFFFF] hover:bg-[#242424]"
             }`}
           >
             {isMuted ? (
               <VolumeX size={15} strokeWidth={1.75} />
             ) : (
-              <Volume2 size={15} strokeWidth={1.75} />
+              <Volume2 size={15} strokeWidth={1.75} className="text-[#FFCC00]" />
             )}
             <span>{volumePercent}%</span>
           </button>
@@ -364,7 +376,7 @@ export default function PlayerBar({
             aria-label="Текст песни"
             className={`p-2 transition-colors disabled:opacity-40 ${
               isLyricsOpen
-                ? "text-[#FFFFFF] bg-[#2A2A2A]"
+                ? "text-[#FFCC00] bg-[#2A2A2A]"
                 : "text-[#8A8A8A] hover:text-[#FFFFFF]"
             }`}
           >

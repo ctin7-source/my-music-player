@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import {
   Music,
   Heart,
@@ -8,6 +8,7 @@ import {
   LogOut,
   LogIn,
   X,
+  ArrowLeftRight,
 } from "lucide-react";
 
 function SidebarContent({
@@ -24,9 +25,15 @@ function SidebarContent({
   onRefresh,
   onLogout,
   isLoading,
+  syncEnabled = true,
+  isSyncingNow = false,
+  onToggleSyncEnabled,
+  onSyncNow,
   isMobileDrawer,
   onCloseDrawer,
 }) {
+  const [isSyncMenuOpen, setIsSyncMenuOpen] = useState(false);
+
   const isMyActive = activeView.type === "my";
   const isLikedActive = activeView.type === "liked";
 
@@ -42,7 +49,7 @@ function SidebarContent({
       <div className="flex flex-col min-h-0 flex-1">
         {/* Шапка выдвижной шторки (только на мобильном) */}
         {isMobileDrawer && (
-          <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-[#2A2A2A] bg-[#0F0F0F] shrink-0">
+          <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-[#2A2A2A] bg-[#121212] shrink-0">
             <div className="min-w-0">
               <div className="text-sm font-semibold text-[#FFFFFF] truncate">
                 {currentUserName || "Профиль"}
@@ -71,12 +78,16 @@ function SidebarContent({
             onClick={() => handleSelect({ type: "my" })}
             className={`flex items-center justify-between gap-3 px-4 py-3.5 text-sm font-medium border-b border-[#2A2A2A] transition-colors ${
               isMyActive
-                ? "bg-[#0F0F0F] text-[#FFFFFF]"
+                ? "bg-[#121212] text-[#FFFFFF] border-l-2 border-l-[#FFCC00]"
                 : "bg-[#181818] text-[#8A8A8A] hover:text-[#F5F5F5] hover:bg-[#202020]"
             }`}
           >
             <span className="flex items-center gap-2.5 truncate">
-              <Music size={16} strokeWidth={1.75} className="shrink-0" />
+              <Music
+                size={16}
+                strokeWidth={1.75}
+                className={isMyActive ? "text-[#FFCC00] shrink-0" : "shrink-0"}
+              />
               <span className="truncate">Мои треки</span>
             </span>
             <span className="text-xs text-[#8A8A8A] tabular-nums">
@@ -89,12 +100,18 @@ function SidebarContent({
             onClick={() => handleSelect({ type: "liked" })}
             className={`flex items-center justify-between gap-3 px-4 py-3.5 text-sm font-medium border-b border-[#2A2A2A] transition-colors ${
               isLikedActive
-                ? "bg-[#0F0F0F] text-[#FFFFFF]"
+                ? "bg-[#121212] text-[#FFFFFF] border-l-2 border-l-[#FFCC00]"
                 : "bg-[#181818] text-[#8A8A8A] hover:text-[#F5F5F5] hover:bg-[#202020]"
             }`}
           >
             <span className="flex items-center gap-2.5 truncate">
-              <Heart size={16} strokeWidth={1.75} className="shrink-0" />
+              <Heart
+                size={16}
+                strokeWidth={1.75}
+                className={
+                  isLikedActive ? "text-[#FFCC00] shrink-0" : "shrink-0"
+                }
+              />
               <span className="truncate">Любимое</span>
             </span>
             <span className="text-xs text-[#8A8A8A] tabular-nums">
@@ -105,7 +122,7 @@ function SidebarContent({
 
         <div className="flex-1 min-h-0" />
 
-        {/* Компактный блок «Друзья» над кнопкой «Обновить список» */}
+        {/* Компактный блок «Друзья» над нижней технической панелью */}
         <div className="border-t border-[#2A2A2A] flex flex-col max-h-60 shrink-0">
           <div className="flex items-center justify-between gap-2 px-4 py-2.5 text-[11px] uppercase tracking-wider text-[#8A8A8A] border-b border-[#2A2A2A]">
             <span className="flex items-center gap-2">
@@ -138,12 +155,20 @@ function SidebarContent({
                     }
                     className={`w-full flex items-center justify-between gap-2 px-4 py-2.5 text-xs border-b border-[#2A2A2A] last:border-b-0 transition-colors text-left ${
                       isFriendActive
-                        ? "bg-[#0F0F0F] text-[#FFFFFF] font-medium"
+                        ? "bg-[#121212] text-[#FFFFFF] font-medium border-l-2 border-l-[#FFCC00]"
                         : "bg-[#181818] text-[#8A8A8A] hover:text-[#F5F5F5] hover:bg-[#202020]"
                     }`}
                   >
                     <span className="flex items-center gap-2 min-w-0">
-                      <User size={13} strokeWidth={1.75} className="shrink-0" />
+                      <User
+                        size={13}
+                        strokeWidth={1.75}
+                        className={
+                          isFriendActive
+                            ? "text-[#FFCC00] shrink-0"
+                            : "shrink-0"
+                        }
+                      />
                       <span className="truncate">{friend.name}</span>
                     </span>
                     <span className="text-[11px] text-[#8A8A8A] tabular-nums shrink-0">
@@ -157,8 +182,87 @@ function SidebarContent({
         </div>
       </div>
 
-      {/* Нижняя техническая панель */}
+      {/* Нижняя техническая панель: Синхронизация ⇄, Обновить список, Выйти */}
       <div className="flex flex-col border-t border-[#2A2A2A] shrink-0">
+        {/* Кнопка-переключатель «⇄ Синхронизация» */}
+        <button
+          type="button"
+          onClick={() => setIsSyncMenuOpen((prev) => !prev)}
+          title={
+            syncEnabled
+              ? "Синхронизация между устройствами: Вкл"
+              : "Синхронизация между устройствами: Выкл"
+          }
+          className={`flex items-center justify-between gap-2 px-4 py-3 text-xs border-b border-[#2A2A2A] transition-colors ${
+            isSyncMenuOpen
+              ? "bg-[#121212] text-[#FFFFFF]"
+              : "bg-[#181818] text-[#8A8A8A] hover:text-[#F5F5F5] hover:bg-[#202020]"
+          }`}
+        >
+          <span className="flex items-center gap-2.5 min-w-0">
+            <ArrowLeftRight
+              size={14}
+              strokeWidth={1.75}
+              className={
+                syncEnabled ? "text-[#FFCC00] shrink-0" : "text-[#8A8A8A] shrink-0"
+              }
+            />
+            <span className="truncate">Синхронизация</span>
+          </span>
+          <span
+            className={`text-[11px] font-medium shrink-0 ${
+              syncEnabled ? "text-[#FFCC00]" : "text-[#666666]"
+            }`}
+          >
+            {syncEnabled ? "Вкл" : "Выкл"}
+          </span>
+        </button>
+
+        {/* Компактное меню управления синхронизацией */}
+        {isSyncMenuOpen && (
+          <div className="px-4 py-3 bg-[#121212] border-b border-[#2A2A2A] space-y-2.5">
+            <div className="text-[11px] text-[#8A8A8A] leading-snug">
+              Синхронизация между устройствами:{" "}
+              <span
+                className={
+                  syncEnabled
+                    ? "text-[#FFCC00] font-medium"
+                    : "text-[#F5F5F5] font-medium"
+                }
+              >
+                {syncEnabled ? "Вкл" : "Выкл"}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onToggleSyncEnabled}
+                className={`flex-1 px-2.5 py-1.5 text-[11px] font-medium border border-[#2A2A2A] transition-colors ${
+                  syncEnabled
+                    ? "bg-[#1E1E1E] text-[#F5F5F5] hover:bg-[#262626]"
+                    : "bg-[#FFCC00] text-[#000000] border-[#FFCC00] hover:bg-[#FFD633]"
+                }`}
+              >
+                {syncEnabled ? "Выключить" : "Включить"}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onSyncNow && onSyncNow()}
+                disabled={!syncEnabled || isSyncingNow}
+                className="flex-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium bg-[#181818] border border-[#2A2A2A] text-[#F5F5F5] hover:bg-[#242424] disabled:opacity-40 transition-colors"
+              >
+                <RefreshCw
+                  size={11}
+                  className={isSyncingNow ? "animate-spin" : ""}
+                />
+                <span>Сейчас</span>
+              </button>
+            </div>
+          </div>
+        )}
+
         <button
           type="button"
           onClick={() => {
@@ -180,7 +284,7 @@ function SidebarContent({
               if (isMobileDrawer && onCloseDrawer) onCloseDrawer();
             }}
             disabled={isReauthingDrive}
-            className="flex items-center gap-2.5 px-4 py-3 text-xs text-[#FFFFFF] bg-[#0F0F0F] hover:bg-[#202020] border-b border-[#2A2A2A] transition-colors"
+            className="flex items-center gap-2.5 px-4 py-3 text-xs text-[#000000] bg-[#FFCC00] hover:bg-[#FFD633] font-medium border-b border-[#2A2A2A] transition-colors"
           >
             <LogIn size={14} className="shrink-0" />
             <span>
