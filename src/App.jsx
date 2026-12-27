@@ -567,8 +567,8 @@ visibleTracks.length > 0 ? visibleTracks : tracks;
 const sectionMeta = useMemo(() => {
 if (activeView.type === "friend") {
 return {
-title: Друзья · ${activeView.name},
-empty: У пользователя ${activeView.name} пока нет загруженных треков.,
+title: "Друзья · " + activeView.name,
+empty: "У пользователя " + activeView.name + " пока нет загруженных треков.",
 };
 }
 if (activeView.type === "liked") {
