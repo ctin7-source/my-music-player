@@ -123,9 +123,18 @@ function getOrCreateDeviceId() {
   }
 }
 
+function buildRemoteStateKey(row) {
+  if (!row) return "";
+  const pos = Number.isFinite(Number(row.position_sec))
+    ? Number(row.position_sec).toFixed(1)
+    : "0.0";
+  return `${row.device_id || ""}|${row.track_id || ""}|${row.updated_at || ""}|${pos}`;
+}
+
 function seekAudioSafely(audio, targetTime) {
   if (!audio) return;
-  const safeTarget = Number.isFinite(targetTime) && targetTime > 0 ? targetTime : 0;
+  const safeTarget =
+    Number.isFinite(targetTime) && targetTime > 0 ? targetTime : 0;
 
   const applySeek = () => {
     const dur = audio.duration;
@@ -150,7 +159,9 @@ function seekAudioSafely(audio, targetTime) {
 export default function App() {
   const initialSession = useMemo(() => {
     const s = getSavedSession();
-    const validEmail = isValidEmail(s.userEmail) ? s.userEmail : null;
+    const validEmail = isValidEmail(s.userEmail)
+      ? normalizeEmail(s.userEmail)
+      : null;
     if (!validEmail && s.userEmail) {
       logoutGoogle(null);
     }
@@ -182,6 +193,15 @@ export default function App() {
     () => Boolean(initialSession.userEmail) && !initialSession.isTokenValid
   );
   const [isReauthingDrive, setIsReauthingDrive] = useState(false);
+
+  // Единая нормализованная переменная email вошедшего пользователя (строго в нижнем регистре)
+  // Используется для «Мои треки», user_likes, записи/чтения playback_state и Realtime-подписки
+  const ownerEmail = useMemo(() => {
+    const fromState = normalizeEmail(currentUserEmail);
+    if (isValidEmail(fromState)) return fromState;
+    const fromStorage = normalizeEmail(getSavedSession().userEmail);
+    return isValidEmail(fromStorage) ? fromStorage : "";
+  }, [currentUserEmail]);
 
   // Мобильная навигация: шторка меню и выпадающий список друзей
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
@@ -249,16 +269,17 @@ export default function App() {
   const playPromiseRef = useRef(null);
   const isTrackLoadingRef = useRef(false);
 
-  // Ссылки для синхронизации воспроизведения между устройствами (Supabase Realtime)
+  // Ссылки для синхронизации воспроизведения между устройствами (Supabase Realtime + опрос)
   const rawTracksRef = useRef(rawTracks);
   const currentTrackIdRef = useRef(currentTrackId);
   const isPlayingRef = useRef(isPlaying);
-  const currentUserEmailRef = useRef(currentUserEmail);
+  const ownerEmailRef = useRef(ownerEmail);
   const isApplyingRemoteSyncRef = useRef(false);
   const hasRestoredInitialPlaybackRef = useRef(false);
   const pendingRemoteSyncRef = useRef(null);
   const pendingSeekSecRef = useRef(null);
   const seekSyncTimerRef = useRef(null);
+  const lastAppliedRemoteKeyRef = useRef("");
   const applyRemotePlaybackStateRef = useRef(null);
 
   useEffect(() => {
@@ -274,8 +295,8 @@ export default function App() {
   }, [isPlaying]);
 
   useEffect(() => {
-    currentUserEmailRef.current = currentUserEmail;
-  }, [currentUserEmail]);
+    ownerEmailRef.current = ownerEmail;
+  }, [ownerEmail]);
 
   useEffect(() => {
     volumeRef.current = volume;
@@ -304,17 +325,35 @@ export default function App() {
     syncCachedTrackIds();
   }, [syncCachedTrackIds]);
 
+  // Актуальный email пользователя для всех запросов к playback_state
+  const resolveOwnerEmail = useCallback(() => {
+    const fromRef = normalizeEmail(ownerEmailRef.current);
+    if (isValidEmail(fromRef)) return fromRef;
+    const fromStorage = normalizeEmail(getSavedSession().userEmail);
+    return isValidEmail(fromStorage) ? fromStorage : "";
+  }, []);
+
   // Отправка актуального состояния воспроизведения в Supabase (playback_state)
   const pushPlaybackState = useCallback(
     async ({ trackId, positionSec, playing }) => {
-      const email = normalizeEmail(currentUserEmailRef.current);
-      if (!email || !trackId || isApplyingRemoteSyncRef.current) return;
+      const email = resolveOwnerEmail();
+      if (!email || !trackId || isApplyingRemoteSyncRef.current) {
+        if (!email) {
+          console.error(
+            "Не удалось записать playback_state: отсутствует owner_email вошедшего пользователя."
+          );
+        }
+        return;
+      }
 
       const safePos =
         Number.isFinite(positionSec) && positionSec >= 0 ? positionSec : 0;
 
+      // Сбрасываем ключ последнего применённого удалённого состояния, так как это устройство стало ведущим
+      lastAppliedRemoteKeyRef.current = "";
+
       try {
-        await supabase.from("playback_state").upsert(
+        const { error } = await supabase.from("playback_state").upsert(
           {
             owner_email: email,
             track_id: String(trackId),
@@ -325,11 +364,18 @@ export default function App() {
           },
           { onConflict: "owner_email" }
         );
+
+        if (error) {
+          console.error(
+            "Ошибка записи в Supabase playback_state (upsert):",
+            error
+          );
+        }
       } catch (err) {
-        console.warn("Не удалось синхронизировать playback_state:", err);
+        console.error("Исключение при записи в Supabase playback_state:", err);
       }
     },
-    []
+    [resolveOwnerEmail]
   );
 
   // Загрузка списка треков, друзей и лайков из Supabase
@@ -454,13 +500,15 @@ export default function App() {
       setAuthError("");
 
       try {
-        const { email, displayName } = await fetchGoogleUserEmail(
+        const { email: rawEmail, displayName } = await fetchGoogleUserEmail(
           token,
           AUTH_CHECK_TIMEOUT_MS
         );
-        setCurrentUserEmail(email);
+        const normalizedEmail = normalizeEmail(rawEmail);
+        ownerEmailRef.current = normalizedEmail;
+        setCurrentUserEmail(normalizedEmail);
 
-        const { list, matched } = await checkAllowedUser(email);
+        const { list, matched } = await checkAllowedUser(normalizedEmail);
 
         if (!matched) {
           setAllowedUsers([]);
@@ -469,12 +517,12 @@ export default function App() {
         }
 
         const resolvedName = getUserDisplayName(matched) || displayName;
-        saveUserSession({ email, name: resolvedName });
+        saveUserSession({ email: normalizedEmail, name: resolvedName });
         setSavedUserName(resolvedName);
         setAllowedUsers(list);
         setNeedsDriveReauth(false);
         setAuthStatus("allowed");
-        await loadLibrary(email);
+        await loadLibrary(normalizedEmail);
       } catch (err) {
         if (err.message === "AUTH_EXPIRED") {
           clearTokenOnly();
@@ -497,17 +545,19 @@ export default function App() {
   useEffect(() => {
     let active = true;
     const session = getSavedSession();
+    const sessionEmail = normalizeEmail(session.userEmail);
 
-    if (!isValidEmail(session.userEmail)) {
+    if (!isValidEmail(sessionEmail)) {
       setAuthStatus("unauthenticated");
       return () => {
         active = false;
       };
     }
 
-    loadLibrary(session.userEmail);
+    ownerEmailRef.current = sessionEmail;
+    loadLibrary(sessionEmail);
 
-    checkAllowedUser(session.userEmail)
+    checkAllowedUser(sessionEmail)
       .then(({ list, matched }) => {
         if (!active) return;
         if (!matched) {
@@ -518,14 +568,14 @@ export default function App() {
         const resolvedName = getUserDisplayName(matched);
         setAllowedUsers(list);
         setSavedUserName(resolvedName);
-        saveUserSession({ email: session.userEmail, name: resolvedName });
+        saveUserSession({ email: sessionEmail, name: resolvedName });
       })
       .catch(() => {
         // Офлайн или таймаут: оставляем в плеере для работы локального кэша
       });
 
     if (!session.isTokenValid) {
-      refreshTokenSilently(session.userEmail)
+      refreshTokenSilently(sessionEmail)
         .then((newToken) => {
           if (!active) return;
           setAccessToken(newToken);
@@ -544,7 +594,7 @@ export default function App() {
 
   // Тихое фоновое обновление токена за 2 минуты до истечения
   useEffect(() => {
-    if (authStatus !== "allowed" || !currentUserEmail) return;
+    if (authStatus !== "allowed" || !ownerEmail) return;
     const session = getSavedSession();
     if (!session.isTokenValid || !session.expiresAt) return;
 
@@ -554,7 +604,7 @@ export default function App() {
     );
 
     const timer = setTimeout(() => {
-      refreshTokenSilently(currentUserEmail)
+      refreshTokenSilently(ownerEmail)
         .then((newToken) => {
           setAccessToken(newToken);
           setNeedsDriveReauth(false);
@@ -565,7 +615,7 @@ export default function App() {
     }, refreshDelay);
 
     return () => clearTimeout(timer);
-  }, [authStatus, accessToken, currentUserEmail]);
+  }, [authStatus, accessToken, ownerEmail]);
 
   const handleLogin = async () => {
     setIsAuthenticating(true);
@@ -593,13 +643,13 @@ export default function App() {
       try {
         token = await requestGoogleToken({
           prompt: "",
-          hint: currentUserEmail || "",
+          hint: ownerEmail || "",
           timeoutMs: 15_000,
         });
       } catch {
         token = await requestGoogleToken({
           prompt: "select_account",
-          hint: currentUserEmail || "",
+          hint: ownerEmail || "",
           timeoutMs: 60_000,
         });
       }
@@ -651,6 +701,8 @@ export default function App() {
     hasRestoredInitialPlaybackRef.current = false;
     pendingRemoteSyncRef.current = null;
     pendingSeekSecRef.current = null;
+    lastAppliedRemoteKeyRef.current = "";
+    ownerEmailRef.current = "";
     shuffleHistoryRef.current = [];
     playHistoryRef.current = [];
     setIsMobileMenuOpen(false);
@@ -703,24 +755,22 @@ export default function App() {
   }, [rawTracks, likedIds]);
 
   const currentTrack = useMemo(
-    () => tracks.find((t) => t.id === currentTrackId) || null,
+    () => tracks.find((t) => String(t.id) === String(currentTrackId)) || null,
     [tracks, currentTrackId]
   );
 
   const currentUserName = useMemo(() => {
     const me = allowedUsers.find(
-      (u) => normalizeEmail(u.email) === currentUserEmail
+      (u) => normalizeEmail(u.email) === ownerEmail
     );
     if (me) return getUserDisplayName(me);
     return savedUserName;
-  }, [allowedUsers, currentUserEmail, savedUserName]);
+  }, [allowedUsers, ownerEmail, savedUserName]);
 
   const myTracks = useMemo(() => {
-    if (!currentUserEmail) return [];
-    return tracks.filter(
-      (t) => normalizeEmail(t.owner_email) === currentUserEmail
-    );
-  }, [tracks, currentUserEmail]);
+    if (!ownerEmail) return [];
+    return tracks.filter((t) => normalizeEmail(t.owner_email) === ownerEmail);
+  }, [tracks, ownerEmail]);
 
   const likedTracks = useMemo(
     () => tracks.filter((t) => t.is_liked),
@@ -731,7 +781,7 @@ export default function App() {
     return allowedUsers
       .filter((u) => {
         const em = normalizeEmail(u.email);
-        return em && em !== currentUserEmail;
+        return em && em !== ownerEmail;
       })
       .map((u) => {
         const em = normalizeEmail(u.email);
@@ -744,7 +794,7 @@ export default function App() {
           count,
         };
       });
-  }, [allowedUsers, currentUserEmail, tracks]);
+  }, [allowedUsers, ownerEmail, tracks]);
 
   const visibleTracks = useMemo(() => {
     if (activeView.type === "my") return myTracks;
@@ -834,7 +884,6 @@ export default function App() {
         const compressor = ctx.createDynamicsCompressor();
         compressor.threshold.value = -24;
         compressor.knee.value = 30;
-        compressor.ratio = 6;
         compressor.ratio.value = 6;
         compressor.attack.value = 0.003;
         compressor.release.value = 0.25;
@@ -1073,6 +1122,13 @@ export default function App() {
         if (requestId === playRequestIdRef.current) {
           setIsPlaying(true);
           setStatusMessage("");
+          if (currentTrackIdRef.current) {
+            pushPlaybackState({
+              trackId: currentTrackIdRef.current,
+              positionSec: fallbackAudio.currentTime || resumePositionSec,
+              playing: true,
+            });
+          }
         }
       } catch (err) {
         if (requestId !== playRequestIdRef.current) return;
@@ -1088,7 +1144,7 @@ export default function App() {
         }
       }
     },
-    []
+    [pushPlaybackState]
   );
 
   /**
@@ -1118,7 +1174,7 @@ export default function App() {
         }
 
         try {
-          const freshToken = await refreshTokenSilently(currentUserEmail);
+          const freshToken = await refreshTokenSilently(resolveOwnerEmail());
           setAccessToken(freshToken);
           setNeedsDriveReauth(false);
           return await getAudioObjectUrl(
@@ -1134,7 +1190,7 @@ export default function App() {
         }
       }
     },
-    [accessToken, currentUserEmail]
+    [accessToken, resolveOwnerEmail]
   );
 
   /**
@@ -1145,6 +1201,11 @@ export default function App() {
   const applyRemotePlaybackState = useCallback(
     async (remoteState) => {
       if (!remoteState || !remoteState.track_id) return;
+
+      const remoteKey = buildRemoteStateKey(remoteState);
+      if (remoteKey && remoteKey === lastAppliedRemoteKeyRef.current) {
+        return;
+      }
 
       const targetTrackId = String(remoteState.track_id);
       const targetPos =
@@ -1162,6 +1223,7 @@ export default function App() {
         return;
       }
 
+      lastAppliedRemoteKeyRef.current = remoteKey;
       pendingRemoteSyncRef.current = null;
       const requestId = ++playRequestIdRef.current;
       isApplyingRemoteSyncRef.current = true;
@@ -1271,7 +1333,7 @@ export default function App() {
   useEffect(() => {
     if (
       authStatus !== "allowed" ||
-      !isValidEmail(currentUserEmail) ||
+      !ownerEmail ||
       rawTracks.length === 0 ||
       hasRestoredInitialPlaybackRef.current
     ) {
@@ -1280,15 +1342,21 @@ export default function App() {
 
     hasRestoredInitialPlaybackRef.current = true;
     let active = true;
-    const email = normalizeEmail(currentUserEmail);
 
     supabase
       .from("playback_state")
       .select("*")
-      .eq("owner_email", email)
+      .eq("owner_email", ownerEmail)
       .maybeSingle()
       .then(({ data, error }) => {
-        if (!active || error || !data || !data.track_id) return;
+        if (error) {
+          console.error(
+            "Ошибка первичного чтения playback_state из Supabase:",
+            error
+          );
+          return;
+        }
+        if (!active || !data || !data.track_id) return;
         // Если пользователь уже успел сам запустить какой-то трек — не перебиваем его
         if (
           currentTrackIdRef.current ||
@@ -1299,29 +1367,28 @@ export default function App() {
         }
         applyRemotePlaybackStateRef.current?.(data);
       })
-      .catch(() => {
-        // Игнорируем ошибку в офлайне
+      .catch((err) => {
+        console.error("Исключение при первичном чтении playback_state:", err);
       });
 
     return () => {
       active = false;
     };
-  }, [authStatus, currentUserEmail, rawTracks.length]);
+  }, [authStatus, ownerEmail, rawTracks.length]);
 
   // Подписка на изменения playback_state в реальном времени (Supabase Realtime)
   useEffect(() => {
-    if (authStatus !== "allowed" || !isValidEmail(currentUserEmail)) return;
-    const email = normalizeEmail(currentUserEmail);
+    if (authStatus !== "allowed" || !ownerEmail) return;
 
     const channel = supabase
-      .channel(`playback-state-${email}`)
+      .channel(`playback-state-${ownerEmail}`)
       .on(
         "postgres_changes",
         {
           event: "*",
           schema: "public",
           table: "playback_state",
-          filter: `owner_email=eq.${email}`,
+          filter: `owner_email=eq.${ownerEmail}`,
         },
         (payload) => {
           const row = payload?.new;
@@ -1336,7 +1403,75 @@ export default function App() {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [authStatus, currentUserEmail]);
+  }, [authStatus, ownerEmail]);
+
+  // Запасной опрос playback_state раз в 5 секунд (когда музыка на текущем устройстве стоит на паузе),
+  // чтобы второе устройство гарантированно подхватывало трек и секунду даже при задержке WebSocket Realtime
+  useEffect(() => {
+    if (authStatus !== "allowed" || !ownerEmail || isPlaying) return;
+
+    let active = true;
+
+    const pollRemotePlaybackState = async () => {
+      if (
+        !active ||
+        isPlayingRef.current ||
+        isTrackLoadingRef.current ||
+        isApplyingRemoteSyncRef.current
+      ) {
+        return;
+      }
+
+      const activeAudio = audioRef.current;
+      if (activeAudio && !activeAudio.paused) return;
+
+      try {
+        const { data, error } = await supabase
+          .from("playback_state")
+          .select("*")
+          .eq("owner_email", ownerEmail)
+          .maybeSingle();
+
+        if (error) {
+          console.error(
+            "Ошибка фонового опроса playback_state из Supabase:",
+            error
+          );
+          return;
+        }
+
+        if (!active || !data || !data.track_id) return;
+        if (data.device_id === deviceIdRef.current) return;
+
+        const remoteKey = buildRemoteStateKey(data);
+        if (remoteKey && remoteKey === lastAppliedRemoteKeyRef.current) {
+          return;
+        }
+
+        applyRemotePlaybackStateRef.current?.(data);
+      } catch (err) {
+        console.error("Исключение при фоновом опросе playback_state:", err);
+      }
+    };
+
+    const timer = setInterval(
+      pollRemotePlaybackState,
+      PLAYBACK_SYNC_INTERVAL_MS
+    );
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        pollRemotePlaybackState();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
+    return () => {
+      active = false;
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [authStatus, ownerEmail, isPlaying]);
 
   // Периодическая синхронизация позиции каждые 5 секунд во время воспроизведения
   useEffect(() => {
@@ -1403,7 +1538,7 @@ export default function App() {
           }
 
           try {
-            const freshToken = await refreshTokenSilently(currentUserEmail);
+            const freshToken = await refreshTokenSilently(resolveOwnerEmail());
             setAccessToken(freshToken);
             setNeedsDriveReauth(false);
             await downloadAndCacheAudio(
@@ -1432,7 +1567,7 @@ export default function App() {
         });
       }
     },
-    [accessToken, cachedIds, currentUserEmail, downloadingIds]
+    [accessToken, cachedIds, downloadingIds, resolveOwnerEmail]
   );
 
   // Запуск конкретного трека
@@ -1458,12 +1593,20 @@ export default function App() {
       }
       pendingSeekSecRef.current = null;
 
+      currentTrackIdRef.current = track.id;
       setCurrentTrackId(track.id);
       setCurrentTime(startSec);
       setDuration(Number(track.duration) || 0);
       setStatusMessage("");
 
       recordTrackHistory(track.id, options);
+
+      // Фиксируем выбранный трек в playback_state сразу при запуске, не дожидаясь окончания загрузки файла
+      pushPlaybackState({
+        trackId: track.id,
+        positionSec: startSec,
+        playing: true,
+      });
 
       // Останавливаем резервный элемент, если прошлый трек играл в fallback-режиме
       if (fallbackAudio) {
@@ -1522,7 +1665,7 @@ export default function App() {
 
         setIsPlaying(true);
 
-        // Отправляем запуск трека в playback_state для других устройств
+        // Обновляем playback_state после фактического старта аудио
         pushPlaybackState({
           trackId: track.id,
           positionSec: targetAudio.currentTime || startSec,
@@ -1840,10 +1983,10 @@ export default function App() {
     });
 
     let error = null;
-    if (useUserLikesTable && currentUserEmail) {
+    if (useUserLikesTable && ownerEmail) {
       if (nextLiked) {
         const res = await supabase.from("user_likes").upsert(
-          { user_email: currentUserEmail, track_id: track.id },
+          { user_email: ownerEmail, track_id: track.id },
           { onConflict: "user_email,track_id" }
         );
         error = res.error;
@@ -1851,7 +1994,7 @@ export default function App() {
         const res = await supabase
           .from("user_likes")
           .delete()
-          .eq("user_email", currentUserEmail)
+          .eq("user_email", ownerEmail)
           .eq("track_id", track.id);
         error = res.error;
       }
@@ -1865,15 +2008,27 @@ export default function App() {
 
     if (error) {
       setStatusMessage("Не удалось сохранить лайк: " + error.message);
-      loadLibrary(currentUserEmail);
+      loadLibrary(ownerEmail);
     }
   };
 
-  const handleLyricsLoaded = (trackId, lyrics) => {
-    setRawTracks((prev) =>
-      prev.map((t) => (t.id === trackId ? { ...t, lyrics } : t))
-    );
-  };
+  // Сохранение найденного/отредактированного текста (Шаг 4) в состояние и локальный офлайн-кэш
+  const handleLyricsLoaded = useCallback((trackId, lyrics) => {
+    setRawTracks((prev) => {
+      const updated = prev.map((t) =>
+        String(t.id) === String(trackId) ? { ...t, lyrics } : t
+      );
+      try {
+        localStorage.setItem(
+          CACHED_TRACKS_STORAGE_KEY,
+          JSON.stringify(updated)
+        );
+      } catch {
+        // Игнорируем переполнение localStorage
+      }
+      return updated;
+    });
+  }, []);
 
   const cycleRepeat = () => {
     setRepeatMode((prev) =>
@@ -2044,11 +2199,11 @@ export default function App() {
     };
   }, [authStatus, handleNext, applyVolumeWithFade, activateCorsFallback]);
 
-  if (authStatus !== "allowed" || !isValidEmail(currentUserEmail)) {
+  if (authStatus !== "allowed" || !ownerEmail) {
     return (
       <AuthScreen
         status={authStatus === "allowed" ? "unauthenticated" : authStatus}
-        userEmail={currentUserEmail}
+        userEmail={ownerEmail || currentUserEmail}
         error={authError}
         isAuthenticating={isAuthenticating}
         onLogin={handleLogin}
@@ -2245,11 +2400,11 @@ export default function App() {
           likedCount={likedTracks.length}
           friends={friends}
           currentUserName={currentUserName}
-          currentUserEmail={currentUserEmail}
+          currentUserEmail={ownerEmail}
           needsDriveReauth={!accessToken || needsDriveReauth}
           isReauthingDrive={isReauthingDrive}
           onReauthDrive={handleReauthDrive}
-          onRefresh={() => loadLibrary(currentUserEmail)}
+          onRefresh={() => loadLibrary(ownerEmail)}
           onLogout={handleLogout}
           isLoading={isLoading}
           isMobileOpen={isMobileMenuOpen}
@@ -2307,9 +2462,11 @@ export default function App() {
         onToggleLyrics={() => setIsLyricsOpen((v) => !v)}
       />
 
-      {/* Полноэкранный режим текста песни (без обложки) */}
+      {/* Полноэкранный режим текста песни (Шаг 4: караоке + умная очистка lrclib) */}
       {isLyricsOpen && currentTrack && (
         <LyricsView
+          audioRef={audioRef}
+          isPlaying={isPlaying}
           track={currentTrack}
           currentTime={currentTime}
           onSeek={handleSeek}
