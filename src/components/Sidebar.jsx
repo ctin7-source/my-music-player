@@ -9,6 +9,7 @@ import {
   LogIn,
   X,
   ArrowLeftRight,
+  Waves,
 } from "lucide-react";
 
 function SidebarContent({
@@ -16,6 +17,8 @@ function SidebarContent({
   onSelectView,
   myCount,
   likedCount,
+  yandexWaveCount = 0,
+  yandexLikesCount = 0,
   friends,
   currentUserName,
   currentUserEmail,
@@ -36,6 +39,8 @@ function SidebarContent({
 
   const isMyActive = activeView.type === "my";
   const isLikedActive = activeView.type === "liked";
+  const isYandexWaveActive = activeView.type === "yandex_wave";
+  const isYandexLikesActive = activeView.type === "yandex_likes";
 
   const handleSelect = (view) => {
     onSelectView(view);
@@ -46,7 +51,7 @@ function SidebarContent({
 
   return (
     <div className="flex flex-col justify-between h-full bg-[#181818] text-[#F5F5F5]">
-      <div className="flex flex-col min-h-0 flex-1">
+      <div className="flex flex-col min-h-0 flex-1 overflow-y-auto">
         {/* Шапка выдвижной шторки (только на мобильном) */}
         {isMobileDrawer && (
           <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-[#2A2A2A] bg-[#121212] shrink-0">
@@ -71,7 +76,7 @@ function SidebarContent({
           </div>
         )}
 
-        {/* Вкладки: Мои треки и Любимое */}
+        {/* Основные вкладки: Мои треки (YouTube/ручные) и Любимое */}
         <nav className="flex flex-col shrink-0">
           <button
             type="button"
@@ -120,10 +125,65 @@ function SidebarContent({
           </button>
         </nav>
 
+        {/* Блок «ЯНДЕКС» под пунктом «Любимое» */}
+        <div className="flex flex-col shrink-0 border-b border-[#2A2A2A]">
+          <div className="flex items-center justify-between gap-2 px-4 py-2 text-[11px] font-semibold uppercase tracking-wider text-[#FFCC00] bg-[#151515] border-b border-[#2A2A2A]">
+            <span>ЯНДЕКС</span>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => handleSelect({ type: "yandex_wave" })}
+            className={`flex items-center justify-between gap-3 px-4 py-3 text-sm font-medium border-b border-[#2A2A2A] transition-colors ${
+              isYandexWaveActive
+                ? "bg-[#121212] text-[#FFFFFF] border-l-2 border-l-[#FFCC00]"
+                : "bg-[#181818] text-[#8A8A8A] hover:text-[#F5F5F5] hover:bg-[#202020]"
+            }`}
+          >
+            <span className="flex items-center gap-2.5 truncate">
+              <Waves
+                size={16}
+                strokeWidth={1.75}
+                className={
+                  isYandexWaveActive ? "text-[#FFCC00] shrink-0" : "shrink-0"
+                }
+              />
+              <span className="truncate">Моя волна</span>
+            </span>
+            <span className="text-xs text-[#8A8A8A] tabular-nums">
+              {yandexWaveCount}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleSelect({ type: "yandex_likes" })}
+            className={`flex items-center justify-between gap-3 px-4 py-3 text-sm font-medium transition-colors ${
+              isYandexLikesActive
+                ? "bg-[#121212] text-[#FFFFFF] border-l-2 border-l-[#FFCC00]"
+                : "bg-[#181818] text-[#8A8A8A] hover:text-[#F5F5F5] hover:bg-[#202020]"
+            }`}
+          >
+            <span className="flex items-center gap-2.5 truncate">
+              <Music
+                size={16}
+                strokeWidth={1.75}
+                className={
+                  isYandexLikesActive ? "text-[#FFCC00] shrink-0" : "shrink-0"
+                }
+              />
+              <span className="truncate">Мои треки</span>
+            </span>
+            <span className="text-xs text-[#8A8A8A] tabular-nums">
+              {yandexLikesCount}
+            </span>
+          </button>
+        </div>
+
         <div className="flex-1 min-h-0" />
 
         {/* Компактный блок «Друзья» над нижней технической панелью */}
-        <div className="border-t border-[#2A2A2A] flex flex-col max-h-60 shrink-0">
+        <div className="border-t border-[#2A2A2A] flex flex-col max-h-56 shrink-0">
           <div className="flex items-center justify-between gap-2 px-4 py-2.5 text-[11px] uppercase tracking-wider text-[#8A8A8A] border-b border-[#2A2A2A]">
             <span className="flex items-center gap-2">
               <Users size={13} strokeWidth={1.75} />

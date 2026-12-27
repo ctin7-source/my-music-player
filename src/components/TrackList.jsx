@@ -5,6 +5,7 @@ import {
   ArrowDownToLine,
   Loader2,
   RefreshCw,
+  BookmarkPlus,
 } from "lucide-react";
 import { getCoverObjectUrl } from "../lib/mediaCache";
 
@@ -15,10 +16,13 @@ function TrackRow({
   isPlaying,
   isCached,
   isDownloading,
+  isYandexWaveTrack,
+  isSavingWave,
   accessToken,
   onSelect,
   onToggleLike,
   onToggleDownload,
+  onSaveWaveTrack,
 }) {
   const [coverUrl, setCoverUrl] = useState(null);
 
@@ -87,6 +91,28 @@ function TrackRow({
         <div className="text-xs text-[#8A8A8A] truncate">{track.artist}</div>
       </div>
 
+      {/* Кнопка «Сохранить» для треков из «Моей волны» (переносит в source: 'yandex_likes') */}
+      {isYandexWaveTrack && onSaveWaveTrack && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onSaveWaveTrack(track);
+          }}
+          disabled={isSavingWave}
+          aria-label="Сохранить трек в постоянную библиотеку"
+          title="Сохранить трек из Волны в постоянную библиотеку ЯНДЕКС"
+          className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium bg-[#181818] border border-[#2A2A2A] text-[#FFCC00] hover:bg-[#FFCC00] hover:text-[#000000] hover:border-[#FFCC00] disabled:opacity-50 transition-colors shrink-0"
+        >
+          {isSavingWave ? (
+            <Loader2 size={13} strokeWidth={2} className="animate-spin" />
+          ) : (
+            <BookmarkPlus size={13} strokeWidth={2} />
+          )}
+          <span className="hidden sm:inline">Сохранить</span>
+        </button>
+      )}
+
       {/* Кнопка офлайн-скачивания в стиле Яндекс Музыки (рядом с сердечком) */}
       <button
         type="button"
@@ -124,7 +150,7 @@ function TrackRow({
         )}
       </button>
 
-      {/* Кнопка лайка («Любимое») */}
+      {/* Кнопка лайка («Любимое»; для треков Волны также сохраняет в 'yandex_likes') */}
       <button
         type="button"
         onClick={(e) => {
@@ -132,6 +158,11 @@ function TrackRow({
           onToggleLike(track);
         }}
         aria-label="Лайк"
+        title={
+          isYandexWaveTrack
+            ? "Лайкнуть и сохранить в постоянную библиотеку"
+            : "Лайк"
+        }
         className="p-2 text-[#8A8A8A] hover:text-[#FFFFFF] transition-colors shrink-0"
       >
         <Heart
@@ -150,9 +181,15 @@ export default function TrackList({
   isPlaying,
   cachedIds = new Set(),
   downloadingIds = new Set(),
+  savingWaveIds = new Set(),
   accessToken,
   sectionTitle,
   emptyMessage,
+  isYandexWaveView = false,
+  isRefreshingWave = false,
+  waveStatusText = "",
+  onRefreshWave,
+  onSaveWaveTrack,
   needsDriveReauth,
   isReauthingDrive,
   onReauthDrive,
@@ -186,7 +223,7 @@ export default function TrackList({
         </div>
       )}
 
-      {/* Компактный заголовок текущего раздела (например, имя выбранного друга) */}
+      {/* Компактный заголовок текущего раздела */}
       {sectionTitle && (
         <div className="flex items-center justify-between px-4 py-2.5 bg-[#181818] border-b border-[#2A2A2A]">
           <span className="text-xs font-medium text-[#FFFFFF] truncate">
@@ -195,6 +232,36 @@ export default function TrackList({
           <span className="text-xs text-[#8A8A8A] tabular-nums shrink-0">
             {tracks.length}
           </span>
+        </div>
+      )}
+
+      {/* Верхняя панель «Моей волны» с кнопкой запроса +5 свежих треков */}
+      {isYandexWaveView && (
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 bg-[#181818] border-b border-[#2A2A2A]">
+          <button
+            type="button"
+            onClick={onRefreshWave}
+            disabled={isRefreshingWave}
+            className="flex items-center justify-center gap-2 px-4 py-2 bg-[#FFCC00] text-[#000000] text-xs sm:text-sm font-semibold hover:bg-[#FFD633] disabled:opacity-70 transition-colors shrink-0"
+          >
+            {isRefreshingWave ? (
+              <>
+                <Loader2 size={15} strokeWidth={2.25} className="animate-spin" />
+                <span>Обновляем Волну...</span>
+              </>
+            ) : (
+              <span>🌊 Обновить Волну (+5 треков)</span>
+            )}
+          </button>
+
+          {waveStatusText && (
+            <span className="text-xs text-[#8A8A8A] flex items-center gap-1.5">
+              {isRefreshingWave && (
+                <Loader2 size={12} className="animate-spin text-[#FFCC00]" />
+              )}
+              <span>{waveStatusText}</span>
+            </span>
+          )}
         </div>
       )}
 
@@ -220,10 +287,13 @@ export default function TrackList({
               isPlaying={isPlaying}
               isCached={cachedIds.has(String(track.id))}
               isDownloading={downloadingIds.has(String(track.id))}
+              isYandexWaveTrack={track.source === "yandex_wave"}
+              isSavingWave={savingWaveIds.has(String(track.id))}
               accessToken={accessToken}
               onSelect={onSelectTrack}
               onToggleLike={onToggleLike}
               onToggleDownload={onToggleDownload}
+              onSaveWaveTrack={onSaveWaveTrack}
             />
           ))
         )}
