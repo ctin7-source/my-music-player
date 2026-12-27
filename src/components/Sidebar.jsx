@@ -15,13 +15,13 @@ import {
 } from "lucide-react";
 
 function SidebarContent({
-  activeView,
+  activeView = { type: "my" },
   onSelectView,
-  myCount,
-  likedCount,
+  myCount = 0,
+  likedCount = 0,
   yandexWaveCount = 0,
   yandexLikesCount = 0,
-  friends,
+  friends = [],
   currentUserName,
   currentUserEmail,
   needsDriveReauth,
@@ -223,6 +223,30 @@ function SidebarContent({
                         ? "bg-[#121212] text-[#FFFFFF] font-medium border-l-2 border-l-[#FFCC00]"
                         : "bg-[#181818] text-[#8A8A8A] hover:text-[#F5F5F5] hover:bg-[#202020]"
                     }`}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <User
+                        size={13}
+                        strokeWidth={1.75}
+                        className={
+                          isFriendActive
+                            ? "text-[#FFCC00] shrink-0"
+                            : "shrink-0"
+                        }
+                      />
+                      <span className="truncate">{friend.name}</span>
+                    </span>
+                    <span className="text-[11px] text-[#8A8A8A] tabular-nums shrink-0">
+                      {friend.count}
+                    </span>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </div>
+      </div>
+
       {/* Нижняя техническая панель: Синхронизация ⇄ + Звук, Обновить список, Выйти */}
       <div className="flex flex-col border-t border-[#2A2A2A] shrink-0">
         {/* Строка: переключатель «⇄ Синхронизация» и компактная кнопка звука Вкл/Выкл */}
