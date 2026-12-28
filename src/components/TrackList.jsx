@@ -232,6 +232,8 @@ function TrackRow({
           )}
           <span className="hidden sm:inline">Сохранить</span>
         </button>
+      )}
+
       {/* Двухуровневая кнопка скачивания с круговой SVG-анимацией удержания (скрыта в списке друга) */}
       {!isFriendTrack && (
         <button
