@@ -194,8 +194,6 @@ export default function PlayerBar({
    */
   const lastRatioRef = useRef(0);
 
-  const lastRatioRef = useRef(0);
-
   const paintProgress = useCallback((time, dur) => {
     const d = Number.isFinite(dur) && dur > 0 ? dur : 0;
     const t = Number.isFinite(time) && time >= 0 ? time : 0;

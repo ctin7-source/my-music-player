@@ -190,20 +190,30 @@ function estimateLineVocalDuration(text) {
 function buildBreakSlots(lines) {
   const slots = new Map();
   if (!Array.isArray(lines) || lines.length === 0) return slots;
-  let best = null, bestGap = 0;
-  if (lines[0].time >= 16) {
-    bestGap = lines[0].time;
-    best = { targetIndex: 0, startTime: 0, endTime: lines[0].time };
+
+  // 1. Первое вступление в начале трека (если до первой строки >= 5 сек)
+  if (lines[0].time >= 5) {
+    slots.set(0, {
+      targetIndex: 0,
+      startTime: 0,
+      endTime: lines[0].time,
+    });
   }
+
+  // 2. Все долгие инструментальные паузы около 15 секунд и дольше
   for (let i = 0; i < lines.length - 1; i++) {
-    const st = lines[i].time + estimateLineVocalDuration(lines[i].text);
-    const gap = lines[i + 1].time - st;
-    if (gap >= 20 && gap > bestGap) {
-      bestGap = gap;
-      best = { targetIndex: i + 1, startTime: st, endTime: lines[i + 1].time };
+    const vocalDuration = estimateLineVocalDuration(lines[i].text);
+    const startTime = lines[i].time + vocalDuration;
+    const endTime = lines[i + 1].time;
+    if (endTime - startTime >= 15) {
+      slots.set(i + 1, {
+        targetIndex: i + 1,
+        startTime,
+        endTime,
+      });
     }
   }
-  if (best) slots.set(best.targetIndex, best);
+
   return slots;
 }
 
@@ -418,7 +428,6 @@ export default function LyricsView({
       active = false;
     };
   }, [track?.drive_cover_id, accessToken]);
-
   const lastDeskRatioRef = useRef(0);
 
   const paintDeskProgress = useCallback((time, dur) => {
