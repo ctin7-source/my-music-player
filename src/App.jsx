@@ -1,18 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  Menu,
-  LogOut,
-  LogIn,
-  Users,
-  User,
-  Music,
-  Heart,
-  X,
-  ArrowLeftRight,
-  RefreshCw,
-  Volume2,
-  VolumeX,
-} from "lucide-react";
 import { supabase } from "./lib/supabase";
 import {
   clearTokenOnly,
@@ -34,6 +20,7 @@ import {
 } from "./lib/mediaCache";
 import { cleanTrackMetadata } from "./lib/lyrics";
 import AuthScreen from "./components/AuthScreen";
+import MobileHeader from "./components/MobileHeader";
 import Sidebar from "./components/Sidebar";
 import TrackList from "./components/TrackList";
 import VolumeBar from "./components/VolumeBar";
@@ -207,8 +194,8 @@ export default function App() {
 
   // Мобильные всплывающие панели
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
-  const [isMobileFriendsOpen, setIsMobileFriendsOpen] = useState(false);
-  const [isMobileSyncMenuOpen, setIsMobileSyncMenuOpen] = useState(false);
+  // Мобильная шторка бокового меню
+  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
   // Библиотека треков и навигация (с офлайн-кэшем метаданных из localStorage)
   const [rawTracks, setRawTracks] = useState(() =>
@@ -1028,8 +1015,6 @@ export default function App() {
     playPromiseRef.current = null;
 
     setIsMobileMenuOpen(false);
-    setIsMobileFriendsOpen(false);
-    setIsMobileSyncMenuOpen(false);
     setCloudDeleteTrack(null);
     setIsRefreshingWave(false);
     setWaveStatusText("");
@@ -1212,9 +1197,7 @@ export default function App() {
 
   const handleSelectView = useCallback((view) => {
     setActiveView(view);
-    setIsMobileFriendsOpen(false);
     setIsMobileMenuOpen(false);
-    setIsMobileSyncMenuOpen(false);
   }, []);
 
   /**
@@ -2817,276 +2800,23 @@ export default function App() {
       />
       <audio ref={fallbackAudioRef} preload="auto" playsInline />
 
-      {/* Мобильная верхняя навигация (< 768px): Меню, Друзья, Синхронизация ⇄, Звук, Выйти + вкладки */}
-      <div className="flex flex-col md:hidden shrink-0 bg-[#181818] border-b border-[#2A2A2A]">
-        <header className="flex items-center justify-between gap-1.5 px-2.5 py-2 border-b border-[#2A2A2A]">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <button
-              type="button"
-              onClick={() => {
-                setIsMobileFriendsOpen(false);
-                setIsMobileSyncMenuOpen(false);
-                setIsMobileMenuOpen(true);
-              }}
-              aria-label="Открыть меню"
-              className="flex items-center gap-1.5 px-2.5 py-1.5 bg-[#121212] border border-[#2A2A2A] text-xs font-medium text-[#FFFFFF] hover:bg-[#242424] shrink-0"
-            >
-              <Menu size={15} strokeWidth={1.75} />
-              <span>Меню</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setIsMobileMenuOpen(false);
-                setIsMobileSyncMenuOpen(false);
-                setIsMobileFriendsOpen((prev) => !prev);
-              }}
-              className={`flex items-center gap-1.5 px-2.5 py-1.5 border text-xs font-medium transition-colors truncate ${
-                isMobileFriendsOpen || activeView.type === "friend"
-                  ? "bg-[#FFCC00] border-[#FFCC00] text-[#000000]"
-                  : "bg-[#121212] border-[#2A2A2A] text-[#F5F5F5] hover:bg-[#242424]"
-              }`}
-            >
-              <Users size={14} strokeWidth={1.75} className="shrink-0" />
-              <span className="truncate">
-                {activeView.type === "friend" ? activeView.name : "Друзья"}
-              </span>
-              <span
-                className={`text-[11px] tabular-nums shrink-0 ${
-                  isMobileFriendsOpen || activeView.type === "friend"
-                    ? "text-[#000000]/75"
-                    : "text-[#8A8A8A]"
-                }`}
-              >
-                {friends.length}
-              </span>
-            </button>
-          </div>
-
-          <div className="flex items-center gap-1.5 shrink-0">
-            {/* Кнопка ⇄ Синхронизация */}
-            <button
-              type="button"
-              onClick={() => {
-                setIsMobileMenuOpen(false);
-                setIsMobileFriendsOpen(false);
-                setIsMobileSyncMenuOpen((prev) => !prev);
-              }}
-              aria-label="Синхронизация между устройствами"
-              title={
-                syncEnabled
-                  ? "Синхронизация: Вкл"
-                  : "Синхронизация: Выкл"
-              }
-              className={`w-8 h-8 flex items-center justify-center border transition-colors ${
-                isMobileSyncMenuOpen
-                  ? "bg-[#242424] border-[#FFCC00] text-[#FFCC00]"
-                  : syncEnabled
-                  ? "bg-[#121212] border-[#2A2A2A] text-[#FFCC00] hover:bg-[#242424]"
-                  : "bg-[#121212] border-[#2A2A2A] text-[#8A8A8A] hover:bg-[#242424]"
-              }`}
-            >
-              <ArrowLeftRight size={15} strokeWidth={1.75} />
-            </button>
-
-            {/* Компактная квадратная кнопка звука Вкл/Выкл (без процентов) */}
-            <button
-              type="button"
-              onClick={handleToggleMute}
-              aria-label={isMuted ? "Включить звук" : "Отключить звук"}
-              title={isMuted ? "Вернуть громкость" : "Отключить звук"}
-              className={`w-8 h-8 flex items-center justify-center border transition-colors ${
-                isMuted
-                  ? "text-red-500 border-red-500/50 bg-red-500/10 hover:bg-red-500/20"
-                  : "bg-[#121212] border-[#2A2A2A] text-[#FFCC00] hover:bg-[#242424]"
-              }`}
-            >
-              {isMuted ? (
-                <VolumeX size={15} strokeWidth={1.75} />
-              ) : (
-                <Volume2 size={15} strokeWidth={1.75} />
-              )}
-            </button>
-
-            {(!accessToken || needsDriveReauth) && (
-              <button
-                type="button"
-                onClick={handleReauthDrive}
-                disabled={isReauthingDrive}
-                className="flex items-center gap-1 px-2.5 py-1.5 bg-[#FFCC00] text-[#000000] text-xs font-medium hover:bg-[#FFD633] disabled:opacity-50"
-              >
-                <LogIn size={13} strokeWidth={2} />
-                <span>{isReauthingDrive ? "..." : "Войти"}</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={handleLogout}
-              className="flex items-center gap-1 px-2.5 py-1.5 bg-[#121212] border border-[#2A2A2A] text-xs font-medium text-[#F5F5F5] hover:bg-[#242424] hover:text-[#FFFFFF]"
-            >
-              <LogOut size={13} strokeWidth={1.75} />
-              <span>Выйти</span>
-            </button>
-          </div>
-        </header>
-
-        {/* Компактное меню управления синхронизацией на телефоне */}
-        {isMobileSyncMenuOpen && (
-          <div className="px-3 py-2.5 bg-[#121212] border-b border-[#2A2A2A] space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs text-[#8A8A8A]">
-                Синхронизация между устройствами:{" "}
-                <span
-                  className={
-                    syncEnabled
-                      ? "text-[#FFCC00] font-medium"
-                      : "text-[#F5F5F5] font-medium"
-                  }
-                >
-                  {syncEnabled ? "Вкл" : "Выкл"}
-                </span>
-              </span>
-              <button
-                type="button"
-                onClick={() => setIsMobileSyncMenuOpen(false)}
-                aria-label="Закрыть панель синхронизации"
-                className="p-1 text-[#8A8A8A] hover:text-[#FFFFFF]"
-              >
-                <X size={14} />
-              </button>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleToggleSyncEnabled}
-                className={`flex-1 px-3 py-1.5 text-xs font-medium border transition-colors ${
-                  syncEnabled
-                    ? "bg-[#181818] border-[#2A2A2A] text-[#F5F5F5] hover:bg-[#242424]"
-                    : "bg-[#FFCC00] border-[#FFCC00] text-[#000000] hover:bg-[#FFD633]"
-                }`}
-              >
-                {syncEnabled ? "Выключить" : "Включить"}
-              </button>
-
-              <button
-                type="button"
-                onClick={handleSyncNow}
-                disabled={!syncEnabled || isSyncingNow}
-                className="flex-1 flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#181818] border border-[#2A2A2A] text-[#F5F5F5] hover:bg-[#242424] disabled:opacity-40 transition-colors"
-              >
-                <RefreshCw
-                  size={12}
-                  className={isSyncingNow ? "animate-spin" : ""}
-                />
-                <span>Синхронизировать сейчас</span>
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Выпадающий список друзей на мобильном */}
-        {isMobileFriendsOpen && (
-          <div className="bg-[#121212] border-b border-[#2A2A2A] max-h-60 overflow-y-auto">
-            <div className="flex items-center justify-between px-3 py-2 border-b border-[#2A2A2A] bg-[#181818]">
-              <span className="text-[11px] uppercase tracking-wider text-[#8A8A8A]">
-                Библиотеки друзей ({friends.length})
-              </span>
-              <button
-                type="button"
-                onClick={() => setIsMobileFriendsOpen(false)}
-                aria-label="Закрыть список друзей"
-                className="p-1 text-[#8A8A8A] hover:text-[#FFFFFF]"
-              >
-                <X size={14} />
-              </button>
-            </div>
-
-            {friends.length === 0 ? (
-              <div className="px-3 py-3 text-xs text-[#8A8A8A]">
-                В списке друзей пока никого нет.
-              </div>
-            ) : (
-              friends.map((friend) => {
-                const isSelected =
-                  activeView.type === "friend" &&
-                  activeView.email === friend.email;
-                return (
-                  <button
-                    key={friend.email}
-                    type="button"
-                    onClick={() =>
-                      handleSelectView({
-                        type: "friend",
-                        email: friend.email,
-                        name: friend.name,
-                      })
-                    }
-                    className={`w-full flex items-center justify-between gap-3 px-3 py-2.5 text-xs border-b border-[#2A2A2A] last:border-b-0 text-left transition-colors ${
-                      isSelected
-                        ? "bg-[#181818] text-[#FFCC00] font-semibold"
-                        : "bg-[#121212] text-[#F5F5F5] hover:bg-[#181818]"
-                    }`}
-                  >
-                    <span className="flex items-center gap-2 min-w-0">
-                      <User
-                        size={14}
-                        strokeWidth={1.75}
-                        className={
-                          isSelected
-                            ? "text-[#FFCC00] shrink-0"
-                            : "text-[#8A8A8A] shrink-0"
-                        }
-                      />
-                      <span className="truncate">{friend.name}</span>
-                    </span>
-                    <span className="text-[11px] text-[#8A8A8A] tabular-nums shrink-0">
-                      {friend.count} трек.
-                    </span>
-                  </button>
-                );
-              })
-            )}
-          </div>
-        )}
-
-        {/* Верхние вкладки мобильной панели: только «Мои треки» и «Любимое» (раздел ЯНДЕКС — в ☰ Меню) */}
-        <nav className="grid grid-cols-2">
-          <button
-            type="button"
-            onClick={() => handleSelectView({ type: "my" })}
-            className={`flex items-center justify-center gap-2 px-3 py-2.5 text-xs font-medium border-r border-[#2A2A2A] transition-colors ${
-              activeView.type === "my"
-                ? "bg-[#121212] text-[#FFCC00]"
-                : "bg-[#181818] text-[#8A8A8A] hover:text-[#F5F5F5]"
-            }`}
-          >
-            <Music size={14} strokeWidth={1.75} />
-            <span>Мои треки</span>
-            <span className="text-[11px] text-[#8A8A8A] tabular-nums">
-              {myTracks.length}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleSelectView({ type: "liked" })}
-            className={`flex items-center justify-center gap-2 px-3 py-2.5 text-xs font-medium transition-colors ${
-              activeView.type === "liked"
-                ? "bg-[#121212] text-[#FFCC00]"
-                : "bg-[#181818] text-[#8A8A8A] hover:text-[#F5F5F5]"
-            }`}
-          >
-            <Heart size={14} strokeWidth={1.75} />
-            <span>Любимое</span>
-            <span className="text-[11px] text-[#8A8A8A] tabular-nums">
-              {likedTracks.length}
-            </span>
-          </button>
-        </nav>
-      </div>
+      {/* Вынесенная мобильная верхняя шапка (< 768px) по макетам Krita */}
+      <MobileHeader
+        activeView={activeView}
+        onSelectView={handleSelectView}
+        myCount={myTracks.length}
+        likedCount={likedTracks.length}
+        yandexWaveCount={yandexWaveTracks.length}
+        yandexLikesCount={yandexLikesTracks.length}
+        deletedCount={ignoredTracks.length}
+        syncEnabled={syncEnabled}
+        isSyncingNow={isSyncingNow}
+        onToggleSyncEnabled={handleToggleSyncEnabled}
+        onSyncNow={handleSyncNow}
+        isMuted={isMuted}
+        onToggleMute={handleToggleMute}
+        onOpenMenu={() => setIsMobileMenuOpen(true)}
+      />
 
       {/* Рабочая область: 3 колонки на ПК, список треков + шторка меню на телефоне */}
       <div className="flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden">
@@ -3127,6 +2857,12 @@ export default function App() {
           accessToken={accessToken}
           sectionTitle={sectionMeta.title}
           emptyMessage={sectionMeta.empty}
+          activeView={activeView}
+          onSelectView={handleSelectView}
+          myCount={myTracks.length}
+          likedCount={likedTracks.length}
+          yandexWaveCount={yandexWaveTracks.length}
+          yandexLikesCount={yandexLikesTracks.length}
           isYandexWaveView={activeView.type === "yandex_wave"}
           isRefreshingWave={isRefreshingWave}
           waveStatusText={waveStatusText}

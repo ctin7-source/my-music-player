@@ -193,76 +193,19 @@ export default function PlayerBar({
 
   return (
     <footer className="bg-[#1E1E1E] border-t border-[#2A2A2A] px-3 md:px-4 py-2.5 shrink-0 select-none">
-      {/* Плавный прогресс-бар в стиле Яндекс Музыки / YouTube (60 FPS) с жёлтым заполнением #FFCC00 */}
-      <div className="flex items-center gap-3 mb-2">
-        <span
-          ref={timeTextRef}
-          className="text-[11px] tabular-nums text-[#8A8A8A] w-9 text-right shrink-0"
-        >
-          {formatTime(currentTime)}
-        </span>
-
-        <div
-          ref={barTrackRef}
-          onPointerDown={handleBarPointerDown}
-          onPointerMove={handleBarPointerMove}
-          onPointerUp={handleBarPointerEnd}
-          onPointerCancel={handleBarPointerEnd}
-          onMouseEnter={() => setIsHoveringBar(true)}
-          onMouseLeave={() => setIsHoveringBar(false)}
-          role="slider"
-          aria-label="Прогресс воспроизведения"
-          aria-valuemin={0}
-          aria-valuemax={Math.round(duration || 0)}
-          aria-valuenow={Math.round(currentTime || 0)}
-          className={`relative flex-1 h-6 flex items-center touch-none ${
-            track ? "cursor-pointer" : "cursor-default opacity-50"
-          }`}
-        >
-          {/* Плоская дорожка прогресса */}
-          <div
-            className={`relative w-full bg-[#2A2A2A] rounded-full transition-[height] duration-100 ${
-              isBarActive ? "h-1.5" : "h-1"
-            }`}
-          >
-            {/* Фирменная жёлтая полоса заполнения (#FFCC00) */}
-            <div
-              ref={fillRef}
-              className="absolute inset-y-0 left-0 bg-[#FFCC00] rounded-full"
-              style={{ width: "0%" }}
-            />
-
-            {/* Круглый плавный бегунок #FFCC00 (увеличивается при наведении / удержании) */}
-            <div
-              ref={thumbRef}
-              className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-3 h-3 rounded-full bg-[#FFCC00] pointer-events-none transition-transform duration-100 ${
-                !track
-                  ? "opacity-0"
-                  : isDragging
-                  ? "scale-150"
-                  : isHoveringBar
-                  ? "scale-125"
-                  : "scale-100"
-              }`}
-              style={{ left: "0%" }}
-            />
-          </div>
-        </div>
-
-        <span className="text-[11px] tabular-nums text-[#8A8A8A] w-9 shrink-0">
-          {formatTime(duration)}
-        </span>
-      </div>
-
-      {/* Основная строка управления */}
-      <div className="flex flex-wrap md:flex-nowrap items-center justify-between gap-x-3 gap-y-2">
-        {/* Мини-обложка, название, исполнитель (клик открывает текст) */}
+      {/*
+        Единая адаптивная сетка без дублирования DOM-ссылок:
+        • На телефоне (< md): 1) Обложка + название на всю ширину -> 2) Прогресс-бар -> 3) Кнопки управления.
+        • На ПК (md+): 1) Прогресс-бар во всю ширину -> 2) [Обложка/название | Кнопки управления | Громкость, Текст, Скачать, Лайк].
+      */}
+      <div className="grid grid-cols-1 md:grid-cols-[1fr_auto_1fr] items-center gap-y-2 md:gap-x-3">
+        {/* Блок 1 (на мобильном — самый верхний ряд во всю ширину; на ПК — слева внизу) */}
         <button
           type="button"
           onClick={() => track && onToggleLyrics()}
           disabled={!track}
-          title="Открыть текст песни"
-          className="order-1 flex items-center gap-3 min-w-0 flex-1 text-left disabled:opacity-50"
+          title="Открыть караоке / текст песни"
+          className="order-1 md:order-2 md:col-start-1 md:row-start-2 flex items-center gap-3 w-full min-w-0 text-left disabled:opacity-50"
         >
           <div className="w-11 h-11 aspect-square bg-[#121212] border border-[#2A2A2A] shrink-0 flex items-center justify-center overflow-hidden">
             {coverUrl ? (
@@ -280,7 +223,7 @@ export default function PlayerBar({
               <Music size={16} className="text-[#8A8A8A]" />
             )}
           </div>
-          <div className="min-w-0">
+          <div className="flex-1 min-w-0">
             <div className="text-sm font-medium text-[#FFFFFF] truncate">
               {track ? track.title : "Трек не выбран"}
             </div>
@@ -290,8 +233,69 @@ export default function PlayerBar({
           </div>
         </button>
 
-        {/* Центральные кнопки воспроизведения с фирменной круглой жёлтой кнопкой Play/Pause */}
-        <div className="order-3 md:order-2 w-full md:w-auto flex items-center justify-center gap-2.5 pt-2 md:pt-0 border-t md:border-t-0 border-[#2A2A2A] shrink-0">
+        {/* Блок 2: Прогресс-бар 60 FPS (на мобильном — средний ряд; на ПК — верхний ряд во всю ширину) */}
+        <div className="order-2 md:order-1 md:col-span-3 md:row-start-1 flex items-center gap-2.5 md:gap-3 w-full">
+          <span
+            ref={timeTextRef}
+            className="text-[11px] tabular-nums text-[#8A8A8A] w-9 text-right shrink-0"
+          >
+            {formatTime(currentTime)}
+          </span>
+
+          <div
+            ref={barTrackRef}
+            onPointerDown={handleBarPointerDown}
+            onPointerMove={handleBarPointerMove}
+            onPointerUp={handleBarPointerEnd}
+            onPointerCancel={handleBarPointerEnd}
+            onMouseEnter={() => setIsHoveringBar(true)}
+            onMouseLeave={() => setIsHoveringBar(false)}
+            role="slider"
+            aria-label="Прогресс воспроизведения"
+            aria-valuemin={0}
+            aria-valuemax={Math.round(duration || 0)}
+            aria-valuenow={Math.round(currentTime || 0)}
+            className={`relative flex-1 h-6 flex items-center touch-none ${
+              track ? "cursor-pointer" : "cursor-default opacity-50"
+            }`}
+          >
+            {/* Плоская дорожка прогресса */}
+            <div
+              className={`relative w-full bg-[#2A2A2A] rounded-full transition-[height] duration-100 ${
+                isBarActive ? "h-1.5" : "h-1"
+              }`}
+            >
+              {/* Фирменная жёлтая полоса заполнения (#FFCC00) */}
+              <div
+                ref={fillRef}
+                className="absolute inset-y-0 left-0 bg-[#FFCC00] rounded-full"
+                style={{ width: "0%" }}
+              />
+
+              {/* Круглый плавный бегунок #FFCC00 */}
+              <div
+                ref={thumbRef}
+                className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-3 h-3 rounded-full bg-[#FFCC00] pointer-events-none transition-transform duration-100 ${
+                  !track
+                    ? "opacity-0"
+                    : isDragging
+                    ? "scale-150"
+                    : isHoveringBar
+                    ? "scale-125"
+                    : "scale-100"
+                }`}
+                style={{ left: "0%" }}
+              />
+            </div>
+          </div>
+
+          <span className="text-[11px] tabular-nums text-[#8A8A8A] w-9 shrink-0">
+            {formatTime(duration)}
+          </span>
+        </div>
+
+        {/* Блок 3: Кнопки управления воспроизведением (на мобильном — самый нижний ряд; на ПК — по центру) */}
+        <div className="order-3 md:order-3 md:col-start-2 md:row-start-2 flex items-center justify-center gap-3 md:gap-2.5 pt-0.5 md:pt-0 shrink-0">
           <button
             type="button"
             onClick={onToggleShuffle}
@@ -360,14 +364,14 @@ export default function PlayerBar({
           </button>
         </div>
 
-        {/* Правые действия: Звук (только ПК), Текст, Офлайн-скачивание и Лайк */}
-        <div className="order-2 md:order-3 flex items-center gap-1 md:gap-2 md:flex-1 justify-end shrink-0">
+        {/* Блок 4: Правые действия — отображаются ТОЛЬКО на ПК (на телефоне скрыты для ширины названия) */}
+        <div className="hidden md:flex md:order-4 md:col-start-3 md:row-start-2 items-center gap-2 justify-end shrink-0">
           <button
             type="button"
             onClick={onToggleMute}
             aria-label={isMuted ? "Включить звук" : "Отключить звук"}
             title={isMuted ? "Вернуть громкость" : "Отключить звук"}
-            className={`hidden md:flex items-center gap-1 px-2 py-1.5 border text-xs tabular-nums transition-colors ${
+            className={`flex items-center gap-1 px-2 py-1.5 border text-xs tabular-nums transition-colors ${
               isMuted
                 ? "text-red-500 border-red-500/50 bg-red-500/10 hover:bg-red-500/20"
                 : "bg-[#121212] border-[#2A2A2A] text-[#FFFFFF] hover:bg-[#242424]"
@@ -395,7 +399,6 @@ export default function PlayerBar({
             <FileText size={16} strokeWidth={1.75} />
           </button>
 
-          {/* Кнопка офлайн-скачивания рядом с сердечком (стиль Яндекс Музыки) */}
           <button
             type="button"
             onClick={() => track && onToggleDownload(track)}
