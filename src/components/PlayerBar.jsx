@@ -118,6 +118,16 @@ function getDomAudio() {
   for (const a of list) if (a.getAttribute("src")) return a;
   return null;
 }
+
+function getLiveAudio(ref) {
+  if (typeof document !== "undefined") {
+    const els = document.querySelectorAll("audio");
+    for (const a of els) if (a.getAttribute("src") && !a.paused) return a;
+    for (const a of els) if (a.getAttribute("src")) return a;
+  }
+  return ref?.current || null;
+}
+
 function formatTime(sec) {
   if (!Number.isFinite(sec) || sec < 0) return "0:00";
   const m = Math.floor(sec / 60);
@@ -182,82 +192,68 @@ export default function PlayerBar({
    * Прямое субпиксельное обновление DOM прогресс-бара с точностью до тысячных долей процента
    * (по аналогии с VolumeBar.jsx: precisePct = pct.toFixed(3)) без перерисовок React.
    */
+  const lastRatioRef = useRef(0);
+
+  const lastRatioRef = useRef(0);
+
   const paintProgress = useCallback((time, dur) => {
-    const safeDur = Number.isFinite(dur) && dur > 0 ? dur : 0;
-    const safeTime = Number.isFinite(time) && time >= 0 ? time : 0;
-    const pct = safeDur > 0 ? Math.max(0, Math.min(100, (safeTime / safeDur) * 100)).toFixed(4) : "0.0000";
-    if (fillRef.current) {
-      fillRef.current.style.transition = "none";
-      fillRef.current.style.width = `${pct}%`;
-    }
-    if (thumbRef.current) {
-      thumbRef.current.style.transition = "none";
-      thumbRef.current.style.left = `calc(${pct}% - 6px)`;
-    }
+    const d = Number.isFinite(dur) && dur > 0 ? dur : 0;
+    const t = Number.isFinite(time) && time >= 0 ? time : 0;
+    const r = d > 0 ? Math.max(0, Math.min(1, t / d)) : 0;
+    lastRatioRef.current = r;
+    if (fillRef.current) fillRef.current.style.transform = `scaleX(${r.toFixed(6)})`;
+    if (thumbRef.current) thumbRef.current.style.left = `${(r * 100).toFixed(4)}%`;
     if (timeTextRef.current) {
-      const txt = formatTime(safeTime);
-      if (timeTextRef.current.textContent !== txt) timeTextRef.current.textContent = txt;
+      const s = formatTime(t);
+      if (timeTextRef.current.textContent !== s) timeTextRef.current.textContent = s;
     }
   }, []);
+
+  useEffect(() => {
+    const r = lastRatioRef.current;
+    if (fillRef.current) fillRef.current.style.transform = `scaleX(${r.toFixed(6)})`;
+    if (thumbRef.current) thumbRef.current.style.left = `${(r * 100).toFixed(4)}%`;
+  });
 
   useEffect(() => {
     commitGuardUntilRef.current = 0;
     isDraggingRef.current = false;
     lastDragTimeRef.current = null;
+    lastRatioRef.current = 0;
     setIsDragging(false);
     paintProgress(0, duration || 0);
   }, [track?.id]);
 
   useEffect(() => {
-    let raf = 0;
-    let baseMediaTime = 0;
-    let basePerfNow = performance.now();
-    let lastSeenMediaTime = -1;
-    let lastPainted = 0;
-
-    const findAudio = () => {
-      if (typeof document !== "undefined") {
-        const els = document.querySelectorAll("audio");
-        for (const a of els) if (!a.paused && a.src) return a;
-        for (const a of els) if (a.getAttribute("src")) return a;
-      }
-      return audioRef?.current || null;
-    };
-
-    const loop = (now) => {
+    let raf = 0, baseT = 0, baseNow = performance.now(), prev = -1, smooth = 0;
+    const tick = (now) => {
       if (!isDraggingRef.current && now >= commitGuardUntilRef.current) {
-        const a = findAudio();
-        const dur = (a && Number.isFinite(a.duration) && a.duration > 0) ? a.duration : duration;
+        const a = getLiveAudio(audioRef);
+        const d = a && Number.isFinite(a.duration) && a.duration > 0 ? a.duration : duration;
         if (a && Number.isFinite(a.currentTime)) {
           const raw = a.currentTime;
-          if (raw !== lastSeenMediaTime) {
-            lastSeenMediaTime = raw;
-            baseMediaTime = raw;
-            basePerfNow = now;
-          }
+          if (raw !== prev) { prev = raw; baseT = raw; baseNow = now; }
           if (!a.paused && !a.seeking && a.readyState >= 2) {
-            const dt = Math.max(0, (now - basePerfNow) / 1000) * (a.playbackRate || 1);
-            let est = baseMediaTime + Math.min(dt, 1.1);
-            if (dur > 0) est = Math.min(dur, est);
-            if (est >= lastPainted || lastPainted - est > 0.4) lastPainted = est;
-            paintProgress(lastPainted, dur);
+            let est = baseT + Math.min(0.5, Math.max(0, (now - baseNow) / 1000) * (a.playbackRate || 1));
+            if (d > 0) est = Math.min(d, est);
+            if (est >= smooth || smooth - est > 0.35) smooth = est;
+            paintProgress(smooth, d);
           } else {
-            lastPainted = raw;
-            paintProgress(raw, dur);
+            smooth = raw;
+            paintProgress(raw, d);
           }
         }
       }
-      raf = requestAnimationFrame(loop);
+      raf = requestAnimationFrame(tick);
     };
-
-    raf = requestAnimationFrame(loop);
+    raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
   }, [track?.id, duration, audioRef, paintProgress]);
 
   const computeTimeFromClientX = useCallback(
     (clientX) => {
       const el = barTrackRef.current;
-      const audio = getDomAudio();
+      const audio = getLiveAudio(audioRef);
       const dur =
         audio && Number.isFinite(audio.duration) && audio.duration > 0
           ? audio.duration
@@ -389,7 +385,7 @@ export default function PlayerBar({
             aria-label="Прогресс воспроизведения"
             aria-valuemin={0}
             aria-valuemax={Math.round(duration || 0)}
-            aria-valuenow={Math.round(currentTime || 0)}
+            aria-valuenow={0}
             className={`group relative flex-1 min-w-0 h-6 flex items-center touch-none ${
               track ? "cursor-pointer" : "cursor-default opacity-50"
             }`}
@@ -399,29 +395,9 @@ export default function PlayerBar({
                 isBarActive ? "h-1.5" : "h-1"
               }`}
             >
-              <div
-                ref={fillRef}
-                className="absolute inset-y-0 left-0 bg-[#FFCC00] rounded-full"
-                style={{ width: `${lastPctRef.current}%`, willChange: "width" }}
-              />
+              <div ref={fillRef} className="absolute inset-y-0 left-0 w-full bg-[#FFCC00] rounded-full origin-left" style={{ transform: "scaleX(0)", willChange: "transform" }} />
 
-              <div
-                ref={thumbRef}
-                className={`absolute top-1/2 -translate-y-1/2 w-3 h-3 rounded-full bg-[#FFCC00] pointer-events-none ${
-                  !track
-                    ? "opacity-0"
-                    : isDragging
-                    ? "scale-125"
-                    : isHoveringBar
-                    ? "scale-110"
-                    : "scale-95"
-                }`}
-                style={{
-                  left: `calc(${lastPctRef.current}% - 6px)`,
-                  willChange: "left, transform",
-                  transition: "transform 100ms ease",
-                }}
-              />
+              <div ref={thumbRef} className={`absolute top-1/2 -translate-y-1/2 -ml-1.5 w-3 h-3 rounded-full bg-[#FFCC00] pointer-events-none ${ !track ? "opacity-0" : isDragging ? "scale-125" : isHoveringBar ? "scale-110" : "scale-95" }`} style={{ left: "0%", willChange: "left" }} />
             </div>
           </div>
 
