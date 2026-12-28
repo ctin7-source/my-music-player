@@ -436,7 +436,7 @@ export default function LyricsView({
     const r = d > 0 ? Math.max(0, Math.min(1, t / d)) : 0;
     lastDeskRatioRef.current = r;
     if (deskFillRef.current) deskFillRef.current.style.transform = `scaleX(${r.toFixed(6)})`;
-    if (deskThumbRef.current) deskThumbRef.current.style.left = `${(r * 100).toFixed(4)}%`;
+    if (deskThumbRef.current && deskBarTrackRef.current) { const w = deskBarTrackRef.current.clientWidth || 0; deskThumbRef.current.style.transform = `translate3d(${(r * w).toFixed(3)}px, -50%, 0)`; }
     if (deskTimeTextRef.current) {
       const s = formatTime(t);
       if (deskTimeTextRef.current.textContent !== s) deskTimeTextRef.current.textContent = s;
@@ -446,7 +446,7 @@ export default function LyricsView({
   useEffect(() => {
     const r = lastDeskRatioRef.current;
     if (deskFillRef.current) deskFillRef.current.style.transform = `scaleX(${r.toFixed(6)})`;
-    if (deskThumbRef.current) deskThumbRef.current.style.left = `${(r * 100).toFixed(4)}%`;
+    if (deskThumbRef.current && deskBarTrackRef.current) { const w = deskBarTrackRef.current.clientWidth || 0; deskThumbRef.current.style.transform = `translate3d(${(r * w).toFixed(3)}px, -50%, 0)`; }
   });
 
   useEffect(() => {
@@ -468,7 +468,7 @@ export default function LyricsView({
           const raw = a.currentTime;
           if (raw !== prev) { prev = raw; baseT = raw; baseNow = now; }
           if (!a.paused && !a.seeking && a.readyState >= 2) {
-            let est = baseT + Math.min(0.5, Math.max(0, (now - baseNow) / 1000) * (a.playbackRate || 1));
+            let est = baseT + Math.min(1.0, Math.max(0, (now - baseNow) / 1000) * (a.playbackRate || 1));
             if (d > 0) est = Math.min(d, est);
             if (est >= smooth || smooth - est > 0.35) smooth = est;
             paintDeskProgress(smooth, d);
@@ -1173,7 +1173,7 @@ export default function LyricsView({
                   }`}
                 >
                   <div ref={deskFillRef} className="absolute inset-y-0 left-0 w-full bg-[#FFCC00] rounded-full origin-left" style={{ transform: "scaleX(0)", willChange: "transform" }} />
-                  <div ref={deskThumbRef} className={`absolute top-1/2 -translate-y-1/2 -ml-1.5 w-3 h-3 rounded-full bg-[#FFCC00] pointer-events-none ${ isDraggingDeskBar ? "scale-125" : isHoveringDeskBar ? "scale-110" : "scale-95" }`} style={{ left: "0%", willChange: "left" }} />
+                  <div ref={deskThumbRef} className={`absolute top-1/2 -ml-1.5 w-3 h-3 rounded-full bg-[#FFCC00] pointer-events-none ${ "" }`} style={{ left: "0px", transform: "translate3d(0px, -50%, 0)", willChange: "transform" }} />
                 </div>
               </div>
 

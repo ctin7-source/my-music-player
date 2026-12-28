@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   fetchAuthorizedDriveAudioBlob,
+  fetchDirectDriveAudioBlob,
   getCachedAudio,
   getCoverObjectUrl,
   getDirectDriveAudioUrls,
@@ -715,8 +716,54 @@ export function useAudioEngine({
         return;
       }
 
-      // 2. Все прямые ссылки исчерпаны: пробуем официальный Google Drive API v3 при наличии токена
+      // 2. Все прямые ссылки в <audio> дали ошибку (например, мобильный NotSupportedError без MIME):
+      // скачиваем поток через fetchDirectDriveAudioBlob с точным определением MIME-типа по байтам (без 404 от googleapis!)
       if (!queue.triedOAuth && queue.track.drive_audio_id) {
+        queue.triedOAuth = true;
+        try {
+          const directData = await fetchDirectDriveAudioBlob(queue.track.drive_audio_id);
+          if (directData && directData.blob) {
+            const blobUrl = URL.createObjectURL(directData.blob);
+            if (expectedRequestId !== playRequestIdRef.current) {
+              revokeIfNotCached(blobUrl);
+              queue.isAdvancing = false;
+              return;
+            }
+            setCachedBlobUrl(String(queue.track.id), blobUrl);
+            stopAndClearAudioElement(primary);
+            useFallbackAudioRef.current = true;
+            activeAudioProxyRef.current = fallback;
+            setUseFallbackAudio(true);
+            objectUrlRef.current = blobUrl;
+            currentSourceUrlRef.current = blobUrl;
+            queue.activeUrl = blobUrl;
+            loadedTrackIdRef.current = String(queue.track.id);
+            fallback.src = blobUrl;
+            applyVolumeWithFade();
+            queue.isAdvancing = false;
+            if (shouldPlay) {
+              const p = fallback.play();
+              playPromiseRef.current = p;
+              if (p !== undefined) await p;
+              if (expectedRequestId !== playRequestIdRef.current) return;
+              setIsPlaying(true);
+              isTrackLoadingRef.current = false;
+              if (onStatusMessage) onStatusMessage("");
+            }
+            return;
+          }
+        } catch {
+          // Файл действительно удалён с Google Диска или закрыт владельцем
+        }
+        queue.isAdvancing = false;
+        setIsPlaying(false);
+        isTrackLoadingRef.current = false;
+        if (onStatusMessage) {
+          onStatusMessage("Файл трека удалён с Google Диска или к нему закрыт доступ по ссылке.");
+        }
+        return;
+      }
+      if (false && !queue.triedOAuth && queue.track.drive_audio_id) {
         queue.triedOAuth = true;
         const existingToken = accessTokenRef.current;
 
@@ -888,7 +935,7 @@ export function useAudioEngine({
       setCurrentTrackId(track.id);
       lastTimeStatePushMsRef.current = performance.now();
       setCurrentTime(safeTarget);
-      setDuration(0);
+      setDuration(Number(track.duration) > 0 ? Number(track.duration) : 0);
       pendingSeekSecRef.current = safeTarget;
 
       try {
@@ -1013,7 +1060,7 @@ export function useAudioEngine({
       setCurrentTrackId(track.id);
       lastTimeStatePushMsRef.current = performance.now();
       setCurrentTime(safeStart);
-      setDuration(0);
+      setDuration(Number(track.duration) > 0 ? Number(track.duration) : 0);
       if (onStatusMessage) onStatusMessage("");
 
       let startedUrl = null;
@@ -1603,12 +1650,16 @@ export function useAudioEngine({
           setCurrentTime(audio.currentTime);
         }
       };
-      const onLoadedMetadata = () => {
+      const syncValidDuration = () => {
         if (!isCurrentActive()) return;
-        const dur = Number.isFinite(audio.duration) ? audio.duration : 0;
-        setDuration(dur);
+        const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
+        if (dur > 0) {
+          setDuration((prev) => (Math.abs(prev - dur) > 0.25 ? dur : prev));
+        }
         syncMediaSessionPosition(audio);
       };
+      const onLoadedMetadata = syncValidDuration;
+      const onDurationChange = syncValidDuration;
       const onEnded = () => {
         if (!isCurrentActive() || isTrackLoadingRef.current) return;
         handleTrackEnded();
@@ -1634,6 +1685,7 @@ export function useAudioEngine({
 
       audio.addEventListener("timeupdate", onTimeUpdate);
       audio.addEventListener("loadedmetadata", onLoadedMetadata);
+      audio.addEventListener("durationchange", onDurationChange);
       audio.addEventListener("ended", onEnded);
       audio.addEventListener("play", onPlay);
       audio.addEventListener("pause", onPause);
@@ -1642,6 +1694,7 @@ export function useAudioEngine({
       return () => {
         audio.removeEventListener("timeupdate", onTimeUpdate);
         audio.removeEventListener("loadedmetadata", onLoadedMetadata);
+        audio.removeEventListener("durationchange", onDurationChange);
         audio.removeEventListener("ended", onEnded);
         audio.removeEventListener("play", onPlay);
         audio.removeEventListener("pause", onPause);

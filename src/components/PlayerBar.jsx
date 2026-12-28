@@ -200,7 +200,7 @@ export default function PlayerBar({
     const r = d > 0 ? Math.max(0, Math.min(1, t / d)) : 0;
     lastRatioRef.current = r;
     if (fillRef.current) fillRef.current.style.transform = `scaleX(${r.toFixed(6)})`;
-    if (thumbRef.current) thumbRef.current.style.left = `${(r * 100).toFixed(4)}%`;
+    if (thumbRef.current && barTrackRef.current) { const w = barTrackRef.current.clientWidth || 0; thumbRef.current.style.transform = `translate3d(${(r * w).toFixed(3)}px, -50%, 0)`; }
     if (timeTextRef.current) {
       const s = formatTime(t);
       if (timeTextRef.current.textContent !== s) timeTextRef.current.textContent = s;
@@ -210,7 +210,7 @@ export default function PlayerBar({
   useEffect(() => {
     const r = lastRatioRef.current;
     if (fillRef.current) fillRef.current.style.transform = `scaleX(${r.toFixed(6)})`;
-    if (thumbRef.current) thumbRef.current.style.left = `${(r * 100).toFixed(4)}%`;
+    if (thumbRef.current && barTrackRef.current) { const w = barTrackRef.current.clientWidth || 0; thumbRef.current.style.transform = `translate3d(${(r * w).toFixed(3)}px, -50%, 0)`; }
   });
 
   useEffect(() => {
@@ -232,7 +232,7 @@ export default function PlayerBar({
           const raw = a.currentTime;
           if (raw !== prev) { prev = raw; baseT = raw; baseNow = now; }
           if (!a.paused && !a.seeking && a.readyState >= 2) {
-            let est = baseT + Math.min(0.5, Math.max(0, (now - baseNow) / 1000) * (a.playbackRate || 1));
+            let est = baseT + Math.min(1.0, Math.max(0, (now - baseNow) / 1000) * (a.playbackRate || 1));
             if (d > 0) est = Math.min(d, est);
             if (est >= smooth || smooth - est > 0.35) smooth = est;
             paintProgress(smooth, d);
@@ -395,7 +395,7 @@ export default function PlayerBar({
             >
               <div ref={fillRef} className="absolute inset-y-0 left-0 w-full bg-[#FFCC00] rounded-full origin-left" style={{ transform: "scaleX(0)", willChange: "transform" }} />
 
-              <div ref={thumbRef} className={`absolute top-1/2 -translate-y-1/2 -ml-1.5 w-3 h-3 rounded-full bg-[#FFCC00] pointer-events-none ${ !track ? "opacity-0" : isDragging ? "scale-125" : isHoveringBar ? "scale-110" : "scale-95" }`} style={{ left: "0%", willChange: "left" }} />
+              <div ref={thumbRef} className={`absolute top-1/2 -ml-1.5 w-3 h-3 rounded-full bg-[#FFCC00] pointer-events-none ${ !track ? "opacity-0" : "" }`} style={{ left: "0px", transform: "translate3d(0px, -50%, 0)", willChange: "transform" }} />
             </div>
           </div>
 
