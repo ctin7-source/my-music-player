@@ -12,7 +12,6 @@ import {
   SkipForward,
   Shuffle,
   Repeat,
-  Repeat1,
   Heart,
   Music,
 } from "lucide-react";
@@ -1304,18 +1303,23 @@ export default function LyricsView({
                 <button
                   type="button"
                   onClick={onCycleRepeat}
-                  aria-label="Повтор"
+                  aria-label={
+                    repeatMode === "one"
+                      ? "Повтор текущего трека включён"
+                      : "Повтор списка (нажмите для повтора одного трека)"
+                  }
+                  title={
+                    repeatMode === "one"
+                      ? "Повтор одного трека (вкл)"
+                      : "Повтор всего списка (нажмите для повтора одного трека)"
+                  }
                   className={`p-2 rounded-full transition-colors ${
-                    repeatMode !== "off"
+                    repeatMode === "one"
                       ? "text-[#FFCC00] bg-[#FFFFFF]/10"
                       : "text-[#A0A0A0] hover:text-[#FFFFFF] hover:bg-[#FFFFFF]/10"
                   }`}
                 >
-                  {repeatMode === "one" ? (
-                    <Repeat1 size={18} strokeWidth={1.8} />
-                  ) : (
-                    <Repeat size={18} strokeWidth={1.8} />
-                  )}
+                  <Repeat size={18} strokeWidth={1.8} />
                 </button>
 
                 <button

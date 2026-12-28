@@ -30,6 +30,7 @@ function TrackRow({
   isCached,
   isDownloading,
   isYandexWaveTrack,
+  isFriendTrack,
   isSavingWave,
   accessToken,
   onSelect,
@@ -231,77 +232,77 @@ function TrackRow({
           )}
           <span className="hidden sm:inline">Сохранить</span>
         </button>
+      {/* Двухуровневая кнопка скачивания с круговой SVG-анимацией удержания (скрыта в списке друга) */}
+      {!isFriendTrack && (
+        <button
+          type="button"
+          onClick={handleDownloadClick}
+          onPointerDown={handleDownloadPointerDown}
+          onPointerMove={handleDownloadPointerMove}
+          onPointerUp={handleDownloadPointerUp}
+          onPointerLeave={handleDownloadPointerCancel}
+          onPointerCancel={handleDownloadPointerCancel}
+          onContextMenu={(e) => e.preventDefault()}
+          disabled={isDownloading}
+          aria-label={
+            isDownloading
+              ? "Загрузка трека"
+              : isCached
+              ? "Удалить трек из памяти устройства"
+              : "Скачать трек для офлайна (удерживайте для удаления из облака)"
+          }
+          title={
+            isDownloading
+              ? "Загрузка в IndexedDB..."
+              : isCached
+              ? "Скачан на устройство (нажмите, чтобы удалить из памяти)"
+              : "Нажмите — скачать офлайн; удерживайте — удалить навсегда из облака"
+          }
+          className={`relative w-9 h-9 flex items-center justify-center shrink-0 select-none touch-manipulation transition-colors disabled:opacity-60 ${
+            isDownloading
+              ? "text-[#F5F5F5]"
+              : isCached
+              ? "text-[#22C55E] hover:text-[#4ADE80]"
+              : holdProgress > 0
+              ? "text-[#EF4444]"
+              : "text-[#8A8A8A] hover:text-[#FFFFFF]"
+          }`}
+        >
+          {holdProgress > 0 && (
+            <svg
+              viewBox="0 0 36 36"
+              className="absolute inset-0 w-full h-full -rotate-90 pointer-events-none"
+              aria-hidden="true"
+            >
+              <circle
+                cx="18"
+                cy="18"
+                r={HOLD_RING_RADIUS}
+                fill="none"
+                stroke="rgba(239, 68, 68, 0.25)"
+                strokeWidth="2.5"
+              />
+              <circle
+                cx="18"
+                cy="18"
+                r={HOLD_RING_RADIUS}
+                fill="none"
+                stroke="#EF4444"
+                strokeWidth="2.5"
+                strokeLinecap="round"
+                strokeDasharray={HOLD_RING_CIRCUMFERENCE}
+                strokeDashoffset={ringOffset}
+              />
+            </svg>
+          )}
+
+          {isDownloading ? (
+            <Loader2 size={16} strokeWidth={1.75} className="animate-spin" />
+          ) : (
+            <ArrowDownToLine size={16} strokeWidth={2} />
+          )}
+        </button>
       )}
-
-      {/* Двухуровневая кнопка скачивания с круговой SVG-анимацией удержания (800 мс) */}
-      <button
-        type="button"
-        onClick={handleDownloadClick}
-        onPointerDown={handleDownloadPointerDown}
-        onPointerMove={handleDownloadPointerMove}
-        onPointerUp={handleDownloadPointerUp}
-        onPointerLeave={handleDownloadPointerCancel}
-        onPointerCancel={handleDownloadPointerCancel}
-        onContextMenu={(e) => e.preventDefault()}
-        disabled={isDownloading}
-        aria-label={
-          isDownloading
-            ? "Загрузка трека"
-            : isCached
-            ? "Удалить трек из памяти устройства"
-            : "Скачать трек для офлайна (удерживайте для удаления из облака)"
-        }
-        title={
-          isDownloading
-            ? "Загрузка в IndexedDB..."
-            : isCached
-            ? "Скачан на устройство (нажмите, чтобы удалить из памяти)"
-            : "Нажмите — скачать офлайн; удерживайте — удалить навсегда из облака"
-        }
-        className={`relative w-9 h-9 flex items-center justify-center shrink-0 select-none touch-manipulation transition-colors disabled:opacity-60 ${
-          isDownloading
-            ? "text-[#F5F5F5]"
-            : isCached
-            ? "text-[#22C55E] hover:text-[#4ADE80]"
-            : holdProgress > 0
-            ? "text-[#EF4444]"
-            : "text-[#8A8A8A] hover:text-[#FFFFFF]"
-        }`}
-      >
-        {holdProgress > 0 && (
-          <svg
-            viewBox="0 0 36 36"
-            className="absolute inset-0 w-full h-full -rotate-90 pointer-events-none"
-            aria-hidden="true"
-          >
-            <circle
-              cx="18"
-              cy="18"
-              r={HOLD_RING_RADIUS}
-              fill="none"
-              stroke="rgba(239, 68, 68, 0.25)"
-              strokeWidth="2.5"
-            />
-            <circle
-              cx="18"
-              cy="18"
-              r={HOLD_RING_RADIUS}
-              fill="none"
-              stroke="#EF4444"
-              strokeWidth="2.5"
-              strokeLinecap="round"
-              strokeDasharray={HOLD_RING_CIRCUMFERENCE}
-              strokeDashoffset={ringOffset}
-            />
-          </svg>
-        )}
-
-        {isDownloading ? (
-          <Loader2 size={16} strokeWidth={1.75} className="animate-spin" />
-        ) : (
-          <ArrowDownToLine size={16} strokeWidth={2} />
-        )}
-      </button>
 
       {/* Кнопка лайка */}
       <button
@@ -539,6 +540,7 @@ export default function TrackList({
                 isCached={cachedIds.has(String(track.id))}
                 isDownloading={downloadingIds.has(String(track.id))}
                 isYandexWaveTrack={track.source === "yandex_wave"}
+                isFriendTrack={activeView?.type === "friend"}
                 isSavingWave={savingWaveIds.has(String(track.id))}
                 accessToken={accessToken}
                 onSelect={onSelectTrack}

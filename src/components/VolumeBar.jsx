@@ -63,6 +63,7 @@ export default function VolumeBar({
   };
 
   const pct = Math.round(safeVolume * 100);
+  const precisePct = (safeVolume * 100).toFixed(3);
   const visuallyMuted = Boolean(isMuted);
 
   return (
@@ -97,20 +98,20 @@ export default function VolumeBar({
       >
         <div className="relative w-1.5 h-full bg-[#2A2A2A] rounded-full">
           <div
-            className={`absolute bottom-0 left-0 right-0 rounded-full transition-colors duration-150 ${
+            className={`absolute bottom-0 left-0 right-0 rounded-full ${
               visuallyMuted ? "bg-[#666666] opacity-40" : "bg-[#FFCC00]"
             }`}
-            style={{ height: `${pct}%` }}
+            style={{ height: `${precisePct}%` }}
           />
           <div
-            className={`absolute left-1/2 -translate-x-1/2 translate-y-1/2 w-3 h-3 rounded-full pointer-events-none transition-all duration-100 ${
+            className={`absolute left-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full pointer-events-none ${
               visuallyMuted
                 ? "bg-[#666666] opacity-60"
                 : "bg-[#FFCC00]"
             } ${
               isDragging ? "scale-125" : "scale-95 group-hover:scale-110"
             }`}
-            style={{ bottom: `${pct}%` }}
+            style={{ bottom: `calc(${precisePct}% - 7px)` }}
           />
         </div>
       </div>
