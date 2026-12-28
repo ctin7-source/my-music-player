@@ -716,54 +716,8 @@ export function useAudioEngine({
         return;
       }
 
-      // 2. Все прямые ссылки в <audio> дали ошибку (например, мобильный NotSupportedError без MIME):
-      // скачиваем поток через fetchDirectDriveAudioBlob с точным определением MIME-типа по байтам (без 404 от googleapis!)
+      // 2. Прямые ссылки закрыты (403 на личных файлах): грузим через официальный Google Drive API v3 с токеном
       if (!queue.triedOAuth && queue.track.drive_audio_id) {
-        queue.triedOAuth = true;
-        try {
-          const directData = await fetchDirectDriveAudioBlob(queue.track.drive_audio_id);
-          if (directData && directData.blob) {
-            const blobUrl = URL.createObjectURL(directData.blob);
-            if (expectedRequestId !== playRequestIdRef.current) {
-              revokeIfNotCached(blobUrl);
-              queue.isAdvancing = false;
-              return;
-            }
-            setCachedBlobUrl(String(queue.track.id), blobUrl);
-            stopAndClearAudioElement(primary);
-            useFallbackAudioRef.current = true;
-            activeAudioProxyRef.current = fallback;
-            setUseFallbackAudio(true);
-            objectUrlRef.current = blobUrl;
-            currentSourceUrlRef.current = blobUrl;
-            queue.activeUrl = blobUrl;
-            loadedTrackIdRef.current = String(queue.track.id);
-            fallback.src = blobUrl;
-            applyVolumeWithFade();
-            queue.isAdvancing = false;
-            if (shouldPlay) {
-              const p = fallback.play();
-              playPromiseRef.current = p;
-              if (p !== undefined) await p;
-              if (expectedRequestId !== playRequestIdRef.current) return;
-              setIsPlaying(true);
-              isTrackLoadingRef.current = false;
-              if (onStatusMessage) onStatusMessage("");
-            }
-            return;
-          }
-        } catch {
-          // Файл действительно удалён с Google Диска или закрыт владельцем
-        }
-        queue.isAdvancing = false;
-        setIsPlaying(false);
-        isTrackLoadingRef.current = false;
-        if (onStatusMessage) {
-          onStatusMessage("Файл трека удалён с Google Диска или к нему закрыт доступ по ссылке.");
-        }
-        return;
-      }
-      if (false && !queue.triedOAuth && queue.track.drive_audio_id) {
         queue.triedOAuth = true;
         const existingToken = accessTokenRef.current;
 
@@ -781,27 +735,29 @@ export function useAudioEngine({
             }
 
             setCachedBlobUrl(String(queue.track.id), blobUrl);
-            stopAndClearAudioElement(fallback);
-            useFallbackAudioRef.current = false;
-            activeAudioProxyRef.current = primary;
-            setUseFallbackAudio(false);
+            const mobile = isMobileDevice();
+            const oauthEl = mobile ? fallback : primary;
+            stopAndClearAudioElement(mobile ? primary : fallback);
+            useFallbackAudioRef.current = mobile;
+            activeAudioProxyRef.current = oauthEl;
+            setUseFallbackAudio(mobile);
 
             objectUrlRef.current = blobUrl;
             currentSourceUrlRef.current = blobUrl;
             queue.activeUrl = blobUrl;
             loadedTrackIdRef.current = String(queue.track.id);
 
-            ensureDesktopAudioGraph();
-            primary.src = blobUrl;
+            if (!mobile) ensureDesktopAudioGraph();
+            oauthEl.src = blobUrl;
             applyVolumeWithFade();
 
             if (resumePos > 0) {
-              primary.addEventListener(
+              oauthEl.addEventListener(
                 "loadedmetadata",
                 () => {
                   if (expectedRequestId !== playRequestIdRef.current) return;
-                  if (Number.isFinite(primary.duration)) {
-                    primary.currentTime = Math.min(resumePos, primary.duration);
+                  if (Number.isFinite(oauthEl.duration)) {
+                    oauthEl.currentTime = Math.min(resumePos, oauthEl.duration);
                   }
                 },
                 { once: true }
@@ -811,7 +767,7 @@ export function useAudioEngine({
             queue.isAdvancing = false;
 
             if (shouldPlay) {
-              const p = primary.play();
+              const p = oauthEl.play();
               playPromiseRef.current = p;
               if (p !== undefined) await p;
               if (expectedRequestId !== playRequestIdRef.current) return;
