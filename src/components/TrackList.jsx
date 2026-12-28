@@ -25,7 +25,7 @@ const HOLD_RING_CIRCUMFERENCE = 2 * Math.PI * HOLD_RING_RADIUS;
  * - Кнопка офлайн-скачивания:
  *   • короткий клик на !isCached — скачать в IndexedDB;
  *   • короткий клик на isCached — сразу удалить из IndexedDB;
- *   • удержание 800 мс на !isCached — SVG-прогресс по кругу и удаление из облака;
+ *   • удержание 800 мс на !isCached — круговая SVG-анимация и удаление из облака;
  * - Кнопка лайка («Любимое»).
  */
 function TrackRow({
@@ -52,7 +52,7 @@ function TrackRow({
   const suppressNextClickRef = useRef(false);
   const progressCircleRef = useRef(null);
 
-  // Сбрасывает анимацию удержания и таймер requestAnimationFrame
+  // Сбрасывает анимацию удержания и цикл requestAnimationFrame
   const stopHoldTracking = ({ suppressClick = false } = {}) => {
     if (holdRafRef.current !== null) {
       cancelAnimationFrame(holdRafRef.current);
@@ -79,7 +79,7 @@ function TrackRow({
     };
   }, []);
 
-  // Если трек начал скачиваться или уже скачан — мгновенно сбрасываем состояние удержания
+  // Если трек начал скачиваться или уже скачан — сбрасываем состояние удержания
   useEffect(() => {
     if (isCached || isDownloading) {
       stopHoldTracking();
@@ -138,7 +138,7 @@ function TrackRow({
     }
   };
 
-  // Отпускание пальца/мыши раньше 800 мс: если уже началось удержание — блокируем короткий клик
+  // Отпускание пальца/мыши раньше 800 мс: если удержание уже началось — отменяем короткий клик
   const finishHoldTracking = () => {
     if (!holdStartTimeRef.current) return;
     const elapsed = performance.now() - holdStartTimeRef.current;
@@ -168,7 +168,7 @@ function TrackRow({
           : "bg-[#121212] hover:bg-[#181818] text-[#F5F5F5]"
       }`}
     >
-      {
+      {/* Порядковый номер трека (всегда цифра; для активного — жирный жёлтый #FFCC00) */}
       <div
         className={`w-7 text-right text-xs tabular-nums shrink-0 ${
           isActive ? "text-[#FFCC00] font-bold" : "text-[#8A8A8A]"
@@ -197,6 +197,42 @@ function TrackRow({
           />
         )}
       </div>
+
+      {/* Название трека и исполнитель */}
+      <div className="min-w-0 flex-1">
+        <div
+          className={`text-sm font-medium truncate ${
+            isActive ? "text-[#FFCC00]" : "text-[#FFFFFF]"
+          }`}
+        >
+          {track.title}
+        </div>
+        <div className="text-xs text-[#8A8A8A] truncate">{track.artist}</div>
+      </div>
+
+      {/* Кнопка «Сохранить» для треков из «Моей волны» */}
+      {isYandexWaveTrack && onSaveWaveTrack && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onSaveWaveTrack(track);
+          }}
+          disabled={isSavingWave}
+          title="Сохранить трек навсегда в раздел «ЯНДЕКС · Мои треки»"
+          className="flex items-center gap-1.5 px-2.5 py-1.5 bg-[#181818] border border-[#2A2A2A] text-[11px] font-medium text-[#F5F5F5] hover:border-[#FFCC00] hover:text-[#FFCC00] disabled:opacity-50 transition-colors shrink-0"
+        >
+          {isSavingWave ? (
+            <Loader2 size={13} className="animate-spin text-[#FFCC00]" />
+          ) : (
+            <BookmarkPlus size={13} strokeWidth={1.75} />
+          )}
+          <span className="hidden sm:inline">
+            {isSavingWave ? "Сохранение..." : "Сохранить"}
+          </span>
+        </button>
+      )}
+
       {/* Кнопка офлайн-скачивания (двухуровневая схема):
           • короткий клик на !isCached — скачать в IndexedDB;
           • короткий клик на isCached — сразу удалить из памяти устройства;
@@ -306,76 +342,83 @@ function TrackRow({
           </svg>
         )}
 
-      {/* Строгий квадратный контейнер обложки без чёрных полос */}
-      <div
-        className={`w-10 h-10 aspect-square bg-[#181818] border shrink-0 flex items-center justify-center overflow-hidden ${
-          isActive ? "border-[#FFCC00]" : "border-[#2A2A2A]"
-        }`}
-      >
-        {coverUrl ? (
-          <img
-            src={coverUrl}
-            alt={track.title}
-            className="w-full h-full object-cover object-center"
-            loading="lazy"
-          />
+        {isDownloading ? (
+          <Loader2 size={16} strokeWidth={1.75} className="animate-spin" />
         ) : (
-          <Music
-            size={16}
-            className={isActive ? "text-[#FFCC00]" : "text-[#8A8A8A]"}
-          />
+          <ArrowDownToLine size={16} strokeWidth={2} />
         )}
-      </div>
+      </button>
 
-      {/* Название и исполнитель */}
-      <div className="min-w-0 flex-1">
-        <div
-          className={`text-sm font-medium truncate ${
-            isActive ? "text-[#FFCC00]" : "text-[#FFFFFF]"
-          }`}
-        >
-          {track.title}
-        </div>
-        <div className="text-xs text-[#8A8A8A] truncate">{track.artist}</div>
-      </div>
+      {/* Кнопка лайка («Любимое») */}
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onToggleLike(track);
+        }}
+        aria-label={
+          track.is_liked ? "Убрать из любимого" : "Добавить в любимое"
+        }
+        className="p-2 text-[#8A8A8A] hover:text-[#FFFFFF] transition-colors shrink-0"
+      >
+        <Heart
+          size={16}
+          strokeWidth={1.75}
+          className={track.is_liked ? "fill-[#FFFFFF] text-[#FFFFFF]" : ""}
+        />
+      </button>
+    </div>
+  );
+}
 
-      {/* Кнопка «Сохранить» для треков из «Моей волны» */}
-      {isYandexWaveTrack && onSaveWaveTrack && (
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onSaveWaveTrack(track);
-          }}
-          disabled={isSavingWave}
-          title="Сохранить трек навсегда в раздел «ЯНДЕКС · Мои треки»"
-          className="flex items-center gap-1.5 px-2.5 py-1.5 bg-[#181818] border border-[#2A2A2A] text-[11px] font-medium text-[#F5F5F5] hover:border-[#FFCC00] hover:text-[#FFCC00] disabled:opacity-50 transition-colors shrink-0"
-        >
-          {isSavingWave ? (
-            <Loader2 size={13} className="animate-spin text-[#FFCC00]" />
-          ) : (
-            <BookmarkPlus size={13} strokeWidth={1.75} />
-          )}
-          <span className="hidden sm:inline">
-            {isSavingWave ? "Сохранение..." : "Сохранить"}
-          </span>
-        </button>
-      )}
-
-      {/* Кнопка офлайн-скачивания (двухуровневая схема):
-          • короткий клик на !isCached — скачать в IndexedDB;
-          • короткий клик на isCached — сразу удалить из памяти устройства;
-          • удержание 800 мс на !isCached — круговая SVG-анимация и удаление из облака */}
-      {
+export default function TrackList({
+  tracks = [],
+  currentTrack,
+  isPlaying,
+  cachedIds = new Set(),
+  downloadingIds = new Set(),
+  savingWaveIds = new Set(),
+  accessToken,
+  sectionTitle,
+  emptyMessage,
+  isYandexWaveView = false,
+  isRefreshingWave = false,
+  waveStatusText = "",
+  onRefreshWave,
+  onSaveWaveTrack,
+  needsDriveReauth,
+  isReauthingDrive,
+  onReauthDrive,
+  onSelectTrack,
+  onToggleLike,
+  onToggleDownload,
+  onRequestCloudDelete,
+  statusMessage,
+}) {
+  return (
+    <main className="flex-1 flex flex-col min-w-0 min-h-0 bg-[#121212] overflow-hidden">
+      {/* Плашка обновления токена Google Диска (показывается только если токен истёк) */}
+      {needsDriveReauth && (
+        <div className="flex items-center justify-between gap-3 px-4 py-2.5 bg-[#181818] border-b border-[#2A2A2A] text-xs">
           <span className="text-[#8A8A8A] truncate">
             Токен Google Диска истёк. Скачанные треки доступны офлайн.
           </span>
           <button
             type="button"
             onClick={onReauthDrive}
-    </div>
-  );
-}
+            disabled={isReauthingDrive}
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-[#FFCC00] text-[#000000] font-medium hover:bg-[#FFD633] disabled:opacity-50 shrink-0 transition-colors"
+          >
+            <RefreshCw
+              size={12}
+              className={isReauthingDrive ? "animate-spin" : ""}
+            />
+            <span>
+              {isReauthingDrive ? "Обновление..." : "Обновить доступ"}
+            </span>
+          </button>
+        </div>
+      )}
 
       {/* Компактный заголовок текущего раздела */}
       {sectionTitle && (
@@ -423,6 +466,7 @@ function TrackRow({
         </div>
       )}
 
+      {/* Строка системных уведомлений / ошибок */}
       {statusMessage && (
         <div className="px-4 py-2 bg-[#181818] border-b border-[#2A2A2A] text-xs text-[#F5F5F5]">
           {statusMessage}
