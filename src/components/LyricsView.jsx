@@ -9,96 +9,155 @@ import {
 } from "../lib/lyrics";
 
 const MANUAL_SCROLL_PAUSE_MS = 4000;
-const SCROLL_ANIMATION_DURATION_MS = 550;
+const SCROLL_ANIMATION_DURATION_MS = 450;
 const ACTIVE_LINE_VIEWPORT_RATIO = 0.35;
+const OFFSET_STEP_SEC = 0.5;
+const MAX_OFFSET_SEC = 60;
 
 /**
- * Рассчитывает прозрачность и масштаб строки в стиле Яндекс Музыки
- * в зависимости от расстояния от активной строки (distance = index - activeIndex).
- * Максимальный масштаб — 1.0 (активная строка), неактивные слегка уменьшены,
- * благодаря чему длинные строки никогда не выходят за края и не перестраиваются рывками.
+ * Округляет сдвиг тайминга до десятых долей секунды, исключая погрешности float.
+ */
+function roundOffset(value) {
+  const clamped = Math.max(-MAX_OFFSET_SEC, Math.min(MAX_OFFSET_SEC, value));
+  const rounded = Math.round(clamped * 10) / 10;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+/**
+ * Читает сохранённый сдвиг тайминга трека из localStorage (ключ lyrics_offset_${trackId}).
+ */
+function readSavedLyricsOffset(trackId) {
+  if (!trackId) return 0;
+  try {
+    const raw = localStorage.getItem(`lyrics_offset_${trackId}`);
+    if (raw === null || raw === "") return 0;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? roundOffset(parsed) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Сохраняет сдвиг тайминга трека в localStorage (ключ lyrics_offset_${trackId}).
+ */
+function writeSavedLyricsOffset(trackId, offsetSec) {
+  if (!trackId) return;
+  try {
+    const key = `lyrics_offset_${trackId}`;
+    const clean = roundOffset(offsetSec);
+    if (clean === 0) {
+      localStorage.removeItem(key);
+    } else {
+      localStorage.setItem(key, String(clean));
+    }
+  } catch {
+    // Игнорируем ошибку переполнения или приватного режима localStorage
+  }
+}
+
+/**
+ * Форматирует значение сдвига для отображения в регуляторе (например, "-0.5с", "0.0с", "+1.0с").
+ */
+function formatOffsetLabel(offsetSec) {
+  const clean = roundOffset(offsetSec);
+  const sign = clean > 0 ? "+" : "";
+  return `${sign}${clean.toFixed(1)}с`;
+}
+
+/**
+ * Вычисляет индекс активной строки LRC для заданного эффективного времени (currentTime + offsetSec).
+ */
+function findActiveLineIndex(lines, effectiveTime) {
+  if (!Array.isArray(lines) || lines.length === 0) return -1;
+  let idx = -1;
+  for (let i = 0; i < lines.length; i++) {
+    if (effectiveTime + 0.05 >= lines[i].time) {
+      idx = i;
+    } else {
+      break;
+    }
+  }
+  return idx;
+}
+
+/**
+ * Кубическая функция замедления easeOutCubic для плавного скольжения камеры караоке.
+ */
+function easeOutCubic(t) {
+  return 1 - Math.pow(1 - t, 3);
+}
+
+/**
+ * Рассчитывает прозрачность, цвет и лёгкий transform: scale(1.03) для активной строки
+ * без изменения размера шрифта и высоты строк списка:
+ * - уже спетые строки (distance < 0) плавно растворяются сверху;
+ * - активная строка (distance === 0) выделяется цветом #FFCC00, яркостью и scale(1.03);
+ * - будущие строки (distance >= 1) имеют ступенчатую прозрачность.
  */
 function getKaraokeLineStyle(index, activeIndex, isManualScrollPaused) {
   // До начала первой строки (во время вступления) показываем первые строки с градиентом
   if (activeIndex < 0) {
     const introDistance = index + 1;
     let opacity = 0.1;
-    let scale = 0.88;
     if (introDistance === 1) {
       opacity = 0.65;
-      scale = 0.94;
     } else if (introDistance === 2) {
       opacity = 0.4;
-      scale = 0.92;
     } else if (introDistance === 3) {
       opacity = 0.22;
-      scale = 0.9;
     }
     return {
       opacity,
-      transform: `scale(${scale})`,
+      transform: "scale(1) translateY(0px)",
       color: "#F5F5F5",
+      willChange: "transform, opacity",
       pointerEvents: "auto",
     };
   }
 
   const distance = index - activeIndex;
 
-  // Уже спетые строки выше активной плавно растворяются и исчезают
-  // (при ручной прокрутке временно проявляются на 0.28, чтобы можно было вернуться назад)
+  // Прошлые (уже спетые) строки выше активной плавно растворяются и исчезают
+  // (при ручной прокрутке временно проявляются на 0.28, чтобы можно было кликнуть строку выше)
   if (distance < 0) {
     return {
       opacity: isManualScrollPaused ? 0.28 : 0,
       transform: isManualScrollPaused
-        ? "scale(0.92) translateY(0px)"
-        : "scale(0.92) translateY(-8px)",
+        ? "scale(1) translateY(0px)"
+        : "scale(1) translateY(-6px)",
       color: "#F5F5F5",
+      willChange: "transform, opacity",
       pointerEvents: isManualScrollPaused ? "auto" : "none",
     };
   }
 
-  // Текущая активная строка
+  // Текущая активная строка: яркий жёлтый акцент #FFCC00 и лёгкий scale(1.03), не сдвигающий соседей
   if (distance === 0) {
     return {
       opacity: 1,
-      transform: "scale(1) translateY(0px)",
+      transform: "scale(1.03) translateY(0px)",
       color: "#FFCC00",
+      willChange: "transform, opacity",
       pointerEvents: "auto",
     };
   }
 
-  // Ступенчатая прозрачность для следующих строк ниже активной
+  // Ступенчатая прозрачность для будущих строк ниже активной
+  let opacity = 0.1;
   if (distance === 1) {
-    return {
-      opacity: 0.65,
-      transform: "scale(0.94) translateY(0px)",
-      color: "#F5F5F5",
-      pointerEvents: "auto",
-    };
-  }
-
-  if (distance === 2) {
-    return {
-      opacity: 0.4,
-      transform: "scale(0.91) translateY(0px)",
-      color: "#F5F5F5",
-      pointerEvents: "auto",
-    };
-  }
-
-  if (distance === 3) {
-    return {
-      opacity: 0.22,
-      transform: "scale(0.89) translateY(0px)",
-      color: "#F5F5F5",
-      pointerEvents: "auto",
-    };
+    opacity = 0.65;
+  } else if (distance === 2) {
+    opacity = 0.4;
+  } else if (distance === 3) {
+    opacity = 0.22;
   }
 
   return {
-    opacity: 0.1,
-    transform: "scale(0.87) translateY(0px)",
+    opacity,
+    transform: "scale(1) translateY(0px)",
     color: "#F5F5F5",
+    willChange: "transform, opacity",
     pointerEvents: "auto",
   };
 }
@@ -118,16 +177,29 @@ export default function LyricsView({
   const [draftText, setDraftText] = useState("");
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
-  const [liveTime, setLiveTime] = useState(currentTime || 0);
+  const [offsetSec, setOffsetSec] = useState(() =>
+    readSavedLyricsOffset(track?.id)
+  );
+  const [activeIndex, setActiveIndex] = useState(-1);
   const [isManualScrollPaused, setIsManualScrollPaused] = useState(false);
 
   const scrollContainerRef = useRef(null);
   const lineRefs = useRef([]);
   const scrollAnimRafRef = useRef(null);
+  const activeIndexRef = useRef(-1);
+  const offsetSecRef = useRef(offsetSec);
   const userScrollPauseUntilRef = useRef(0);
   const userScrollTimerRef = useRef(null);
 
-  // Отмена текущей анимации прокрутки контейнера
+  useEffect(() => {
+    offsetSecRef.current = offsetSec;
+  }, [offsetSec]);
+
+  useEffect(() => {
+    activeIndexRef.current = activeIndex;
+  }, [activeIndex]);
+
+  // Отменяет любую активную JS-анимацию прокрутки перед запуском новой
   const cancelScrollAnimation = useCallback(() => {
     if (scrollAnimRafRef.current !== null) {
       cancelAnimationFrame(scrollAnimRafRef.current);
@@ -135,7 +207,10 @@ export default function LyricsView({
     }
   }, []);
 
-  // Сверхплавная прокрутка контейнера через requestAnimationFrame с ease-out (~550 мс)
+  /**
+   * Плавная JS-анимация прокрутки контейнера (easeOutCubic за 450 мс).
+   * Обязательно отменяет предыдущий requestAnimationFrame, исключая «перелёт» и рывки.
+   */
   const smoothScrollToTarget = useCallback(
     (container, targetScrollTop, durationMs = SCROLL_ANIMATION_DURATION_MS) => {
       if (!container) return;
@@ -149,7 +224,7 @@ export default function LyricsView({
       const startScrollTop = container.scrollTop;
       const distance = clampedTarget - startScrollTop;
 
-      if (Math.abs(distance) < 1) {
+      if (Math.abs(distance) < 0.5) {
         container.scrollTop = clampedTarget;
         return;
       }
@@ -159,13 +234,13 @@ export default function LyricsView({
       const step = (now) => {
         const elapsed = now - startTime;
         const progress = Math.min(1, elapsed / durationMs);
-        // Плавное замедление (cubic ease-out) без рывков
-        const eased = 1 - Math.pow(1 - progress, 3);
+        const eased = easeOutCubic(progress);
         container.scrollTop = startScrollTop + distance * eased;
 
         if (progress < 1) {
           scrollAnimRafRef.current = requestAnimationFrame(step);
         } else {
+          container.scrollTop = clampedTarget;
           scrollAnimRafRef.current = null;
         }
       };
@@ -175,29 +250,7 @@ export default function LyricsView({
     [cancelScrollAnimation]
   );
 
-  // Синхронизируем liveTime с внешним currentTime (при паузе, перемотке и смене трека)
-  useEffect(() => {
-    setLiveTime(currentTime || 0);
-  }, [currentTime, track?.id]);
-
-  // Высокоточная синхронизация времени караоке с <audio> во время воспроизведения
-  useEffect(() => {
-    if (!isPlaying || isEditing) return;
-    let rafId = 0;
-
-    const tick = () => {
-      const audio = audioRef?.current;
-      if (audio && Number.isFinite(audio.currentTime)) {
-        setLiveTime(audio.currentTime);
-      }
-      rafId = requestAnimationFrame(tick);
-    };
-
-    rafId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafId);
-  }, [isPlaying, isEditing, audioRef]);
-
-  // Загрузка текста: если в Supabase нет syncedLyrics с [mm:ss], ищем на lrclib.net по очищенным метаданным
+  // Загрузка текста и сохранённого сдвига тайминга при смене трека
   useEffect(() => {
     let active = true;
     if (!track) return;
@@ -208,6 +261,12 @@ export default function LyricsView({
     setIsManualScrollPaused(false);
     userScrollPauseUntilRef.current = 0;
     lineRefs.current = [];
+    activeIndexRef.current = -1;
+    setActiveIndex(-1);
+
+    const savedOffset = readSavedLyricsOffset(track.id);
+    offsetSecRef.current = savedOffset;
+    setOffsetSec(savedOffset);
 
     if (scrollContainerRef.current) {
       scrollContainerRef.current.scrollTop = 0;
@@ -225,7 +284,7 @@ export default function LyricsView({
       return;
     }
 
-    // Если есть обычный текст без таймкодов — сразу показываем его, а в фоне пробуем найти LRC
+    // Если есть обычный текст без таймкодов — показываем сразу, а в фоне ищем LRC
     setRawLyrics(existing);
     setLoading(!existing);
 
@@ -245,7 +304,7 @@ export default function LyricsView({
     };
   }, [track?.id, cancelScrollAnimation]);
 
-  // Очистка таймеров и анимаций при размонтировании
+  // Очистка таймеров и анимаций при размонтировании компонента
   useEffect(() => {
     return () => {
       cancelScrollAnimation();
@@ -257,7 +316,60 @@ export default function LyricsView({
 
   const parsed = useMemo(() => parseLrc(rawLyrics), [rawLyrics]);
 
-  // Поисковый запрос строим по очищенным названию и исполнителю
+  // Синхронизируем активную строку при паузе, внешней перемотке или изменении offsetSec
+  useEffect(() => {
+    if (!parsed.synced || parsed.lines.length === 0) {
+      if (activeIndexRef.current !== -1) {
+        activeIndexRef.current = -1;
+        setActiveIndex(-1);
+      }
+      return;
+    }
+
+    const audio = audioRef?.current;
+    const baseTime =
+      audio && Number.isFinite(audio.currentTime)
+        ? audio.currentTime
+        : currentTime || 0;
+    const effectiveTime = baseTime + offsetSec;
+    const nextIdx = findActiveLineIndex(parsed.lines, effectiveTime);
+
+    if (nextIdx !== activeIndexRef.current) {
+      activeIndexRef.current = nextIdx;
+      setActiveIndex(nextIdx);
+    }
+  }, [parsed, currentTime, offsetSec, audioRef]);
+
+  /**
+   * Высокочастотный 60 FPS трекинг audio.currentTime через requestAnimationFrame во время игры.
+   * Вычисляет effectiveTime = audio.currentTime + offsetSec и обновляет состояние React
+   * только в момент реальной смены строки, убирая задержки и лишние перерисовки на телефоне.
+   */
+  useEffect(() => {
+    if (!isPlaying || isEditing || !parsed.synced || parsed.lines.length === 0) {
+      return;
+    }
+
+    let rafId = 0;
+
+    const tick = () => {
+      const audio = audioRef?.current;
+      if (audio && Number.isFinite(audio.currentTime)) {
+        const effectiveTime = audio.currentTime + offsetSecRef.current;
+        const nextIdx = findActiveLineIndex(parsed.lines, effectiveTime);
+        if (nextIdx !== activeIndexRef.current) {
+          activeIndexRef.current = nextIdx;
+          setActiveIndex(nextIdx);
+        }
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [isPlaying, isEditing, parsed, audioRef]);
+
+  // Поисковый запрос по очищенным названию и исполнителю
   const searchUrl = useMemo(() => {
     if (!track) return "https://www.google.com";
     const { title, artist } = cleanTrackMetadata(track.title, track.artist);
@@ -267,19 +379,26 @@ export default function LyricsView({
     return `https://www.google.com/search?q=${encodeURIComponent(query)}`;
   }, [track?.artist, track?.title]);
 
-  // Индекс активной строки караоке по текущему времени аудио
-  const activeIndex = useMemo(() => {
-    if (!parsed.synced || parsed.lines.length === 0) return -1;
-    let idx = -1;
-    for (let i = 0; i < parsed.lines.length; i++) {
-      if (liveTime + 0.05 >= parsed.lines[i].time) {
-        idx = i;
-      } else {
-        break;
-      }
-    }
-    return idx;
-  }, [parsed, liveTime]);
+  // Изменение и сохранение сдвига тайминга (-0.5с / сброс в 0.0с / +0.5с)
+  const handleAdjustOffset = useCallback(
+    (deltaSec) => {
+      if (!track) return;
+      setOffsetSec((prev) => {
+        const next = roundOffset(prev + deltaSec);
+        offsetSecRef.current = next;
+        writeSavedLyricsOffset(track.id, next);
+        return next;
+      });
+    },
+    [track]
+  );
+
+  const handleResetOffset = useCallback(() => {
+    if (!track) return;
+    offsetSecRef.current = 0;
+    setOffsetSec(0);
+    writeSavedLyricsOffset(track.id, 0);
+  }, [track]);
 
   // Фиксация ручной прокрутки пользователем -> пауза автопрокрутки на 4 секунды
   const handleManualScrollIntent = useCallback(() => {
@@ -307,7 +426,10 @@ export default function LyricsView({
     [handleManualScrollIntent]
   );
 
-  // Плавная автопрокрутка активной строки к отметке 35% от верхнего края экрана
+  /**
+   * Вычисляет целевой scrollTop строго через разницу getBoundingClientRect()
+   * активной строки и контейнера, удерживая активную строку на уровне 35% от верхнего края.
+   */
   const scrollToLineIndex = useCallback(
     (targetIdx) => {
       const container = scrollContainerRef.current;
@@ -316,11 +438,9 @@ export default function LyricsView({
 
       const containerRect = container.getBoundingClientRect();
       const lineRect = lineEl.getBoundingClientRect();
-      const lineCenterInScroll =
-        lineRect.top -
-        containerRect.top +
-        container.scrollTop +
-        lineRect.height / 2;
+      const lineOffsetTop =
+        lineRect.top - containerRect.top + container.scrollTop;
+      const lineCenterInScroll = lineOffsetTop + lineRect.height / 2;
 
       const targetScrollTop =
         lineCenterInScroll - container.clientHeight * ACTIVE_LINE_VIEWPORT_RATIO;
@@ -350,17 +470,21 @@ export default function LyricsView({
     scrollToLineIndex,
   ]);
 
+  // Перемотка трека по клику на строку с учётом текущего сдвига offsetSec
   const handleLineClick = (line, idx) => {
     if (!parsed.synced || line.time < 0) return;
-    // При клике на строку сразу возобновляем автопрокрутку и перематываем трек
+
     userScrollPauseUntilRef.current = 0;
     setIsManualScrollPaused(false);
     if (userScrollTimerRef.current) {
       clearTimeout(userScrollTimerRef.current);
       userScrollTimerRef.current = null;
     }
-    setLiveTime(line.time);
-    onSeek(line.time);
+
+    const seekTime = Math.max(0, line.time - offsetSecRef.current);
+    activeIndexRef.current = idx;
+    setActiveIndex(idx);
+    onSeek(seekTime);
     scrollToLineIndex(idx);
   };
 
@@ -398,17 +522,18 @@ export default function LyricsView({
     !isEditing && !loading && parsed.synced && parsed.lines.length > 0;
   const containerMaskStyle = showKaraokeMask
     ? {
+        scrollBehavior: "auto",
         maskImage:
           "linear-gradient(to bottom, transparent 0%, black 22%, black 75%, transparent 100%)",
         WebkitMaskImage:
           "linear-gradient(to bottom, transparent 0%, black 22%, black 75%, transparent 100%)",
       }
-    : undefined;
+    : { scrollBehavior: "auto" };
 
   return (
     <div className="fixed inset-0 z-50 bg-[#121212] flex flex-col overflow-hidden">
-      {/* Верхняя панель без обложки: трек + кнопка редактирования / сохранения */}
-      <div className="flex flex-wrap items-center justify-between gap-3 px-4 md:px-6 py-3.5 border-b border-[#2A2A2A] bg-[#121212] shrink-0">
+      {/* Верхняя панель без обложки: трек + регулятор сдвига тайминга + кнопка редактирования */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 md:px-6 py-3 border-b border-[#2A2A2A] bg-[#121212] shrink-0">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <span className="text-sm font-medium text-[#FFFFFF] truncate">
@@ -424,14 +549,55 @@ export default function LyricsView({
         </div>
 
         {!isEditing ? (
-          <button
-            type="button"
-            onClick={handleOpenEditor}
-            className="flex items-center gap-2 px-3 py-2 text-xs font-medium bg-[#181818] border border-[#2A2A2A] text-[#F5F5F5] hover:bg-[#202020] hover:text-[#FFFFFF] transition-colors shrink-0"
-          >
-            <Pencil size={14} strokeWidth={1.75} />
-            <span>Редактировать / Добавить текст</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {/* Компактный регулятор сдвига тайминга (-0.5с / сброс 0.0с / +0.5с) */}
+            {parsed.synced && (
+              <div
+                className="flex items-center bg-[#181818] border border-[#2A2A2A] shrink-0"
+                title="Сдвиг тайминга текста (для клипов с длинным вступлением)"
+              >
+                <button
+                  type="button"
+                  onClick={() => handleAdjustOffset(-OFFSET_STEP_SEC)}
+                  aria-label="Сдвинуть текст на 0.5 секунды назад"
+                  className="px-2 py-1.5 text-xs font-medium text-[#F5F5F5] hover:bg-[#242424] hover:text-[#FFFFFF] transition-colors tabular-nums"
+                >
+                  -0.5с
+                </button>
+                <button
+                  type="button"
+                  onClick={handleResetOffset}
+                  aria-label="Сбросить сдвиг тайминга в 0.0с"
+                  title="Нажмите, чтобы сбросить сдвиг в 0.0с"
+                  className={`px-2 py-1.5 text-xs font-medium border-x border-[#2A2A2A] hover:bg-[#242424] transition-colors tabular-nums min-w-[3.6rem] text-center ${
+                    offsetSec !== 0 ? "text-[#FFCC00]" : "text-[#8A8A8A]"
+                  }`}
+                >
+                  {formatOffsetLabel(offsetSec)}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleAdjustOffset(OFFSET_STEP_SEC)}
+                  aria-label="Сдвинуть текст на 0.5 секунды вперёд"
+                  className="px-2 py-1.5 text-xs font-medium text-[#F5F5F5] hover:bg-[#242424] hover:text-[#FFFFFF] transition-colors tabular-nums"
+                >
+                  +0.5с
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={handleOpenEditor}
+              className="flex items-center gap-2 px-3 py-1.5 text-xs font-medium bg-[#181818] border border-[#2A2A2A] text-[#F5F5F5] hover:bg-[#202020] hover:text-[#FFFFFF] transition-colors shrink-0"
+            >
+              <Pencil size={14} strokeWidth={1.75} />
+              <span className="hidden sm:inline">
+                Редактировать / Добавить текст
+              </span>
+              <span className="sm:hidden">Текст</span>
+            </button>
+          </div>
         ) : (
           <div className="flex items-center gap-2 shrink-0">
             <button
@@ -498,7 +664,7 @@ export default function LyricsView({
           </div>
         </div>
       ) : (
-        /* Режим караоке / просмотра текста (без обложки, без горизонтального обрезания) */
+        /* Режим караоке / просмотра текста (без scroll-smooth для точной JS-анимации без «перелёта») */
         <div
           ref={scrollContainerRef}
           onWheel={handleManualScrollIntent}
@@ -541,9 +707,9 @@ export default function LyricsView({
             </div>
           )}
 
-          {/* Синхронизированный караоке-режим (.lrc) в стиле Яндекс Музыки */}
+          {/* Синхронизированный караоке-режим (.lrc): фиксированный размер шрифта и межстрочный интервал */}
           {!loading && parsed.synced && parsed.lines.length > 0 && (
-            <div className="w-full max-w-3xl mx-auto px-4 sm:px-8 pt-[35vh] pb-[65vh] space-y-6 text-center overflow-x-hidden">
+            <div className="w-full max-w-3xl mx-auto px-6 sm:px-10 pt-[35vh] pb-[65vh] space-y-5 text-center overflow-x-hidden">
               {parsed.lines.map((line, idx) => {
                 const lineStyle = getKaraokeLineStyle(
                   idx,
@@ -558,7 +724,7 @@ export default function LyricsView({
                     }}
                     onClick={() => handleLineClick(line, idx)}
                     style={lineStyle}
-                    className="w-full break-words origin-center cursor-pointer select-none text-2xl sm:text-3xl md:text-4xl font-bold leading-snug will-change-transform transition-all duration-500 ease-out"
+                    className="w-full break-words origin-center cursor-pointer select-none text-xl md:text-2xl leading-snug font-bold transition-[transform,opacity,color] duration-500 ease-out"
                   >
                     {line.text}
                   </p>
@@ -569,11 +735,11 @@ export default function LyricsView({
 
           {/* Обычный текст без таймкодов — аккуратно по центру */}
           {!loading && !parsed.synced && parsed.lines.length > 0 && (
-            <div className="w-full max-w-3xl mx-auto px-4 sm:px-8 py-12 pb-32 space-y-4 text-center overflow-x-hidden">
+            <div className="w-full max-w-3xl mx-auto px-6 sm:px-10 py-12 pb-32 space-y-4 text-center overflow-x-hidden">
               {parsed.lines.map((line, idx) => (
                 <p
                   key={idx}
-                  className="w-full break-words text-xl md:text-2xl leading-relaxed font-medium text-[#E5E5E5]"
+                  className="w-full break-words text-xl md:text-2xl leading-snug font-medium text-[#E5E5E5]"
                 >
                   {line.text}
                 </p>

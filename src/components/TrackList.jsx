@@ -14,8 +14,8 @@ const LONG_PRESS_MS = 600;
 
 /**
  * Одна строка трека в списке:
- * - Порядковый номер (всегда цифра, для активного — жирный жёлтый #FFCC00);
- * - Строго квадратная обложка (aspect-square object-cover object-center);
+ * - Порядковый номер (всегда цифра; для активного — жирный жёлтый #FFCC00);
+ * - Строго квадратная обложка без чёрных полос (aspect-square overflow-hidden + object-cover);
  * - Название и исполнитель;
  * - Кнопка «Сохранить» для треков из «Моей волны»;
  * - Кнопка офлайн-скачивания (короткий клик — скачать, удержание 600 мс — удалить из IndexedDB);
@@ -69,7 +69,7 @@ function TrackRow({
     }, LONG_PRESS_MS);
   };
 
-  // Отменяет долгое нажатие при смещении пальца/курсора (например, при скролле)
+  // Отменяет долгое нажатие при смещении пальца/курсора (например, при скролле списка)
   const checkLongPressMove = (clientX, clientY) => {
     if (!holdStartPosRef.current || !holdTimerRef.current) return;
     const dx = Math.abs(clientX - holdStartPosRef.current.x);
@@ -146,7 +146,7 @@ function TrackRow({
         <div className="text-xs text-[#8A8A8A] truncate">{track.artist}</div>
       </div>
 
-      {/* Кнопка «Сохранить» для треков из «Моей волны» (переносит в постоянный раздел ЯНДЕКС -> Мои треки) */}
+      {/* Кнопка «Сохранить» для треков из «Моей волны» (переносит в ЯНДЕКС -> Мои треки) */}
       {isYandexWaveTrack && onSaveWaveTrack && (
         <button
           type="button"
