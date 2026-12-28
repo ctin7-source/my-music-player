@@ -13,6 +13,15 @@ const SCROLL_ANIMATION_DURATION_MS = 450;
 const ACTIVE_LINE_VIEWPORT_RATIO = 0.35;
 const OFFSET_STEP_SEC = 0.5;
 const MAX_OFFSET_SEC = 60;
+const INTRO_MIN_TIME_SEC = 2;
+const INTERLUDE_MIN_TIME_UNTIL_NEXT_SEC = 4;
+const COUNTDOWN_WINDOW_SEC = 3;
+
+const EMPTY_BREAK_STATE = {
+  targetIndex: null,
+  mode: null, // "dots" | "countdown" | null
+  countdownDigit: null,
+};
 
 /**
  * Округляет сдвиг тайминга до десятых долей секунды, исключая погрешности float.
@@ -89,46 +98,167 @@ function easeOutCubic(t) {
 }
 
 /**
- * Рассчитывает прозрачность, цвет и лёгкий transform: scale(1.03) для активной строки
- * без изменения размера шрифта и высоты строк списка:
- * - уже спетые строки (distance < 0) плавно растворяются сверху;
- * - активная строка (distance === 0) выделяется цветом #FFCC00, яркостью и scale(1.03);
- * - будущие строки (distance >= 1) имеют ступенчатую прозрачность.
+ * Оценивает время пропевания строки до начала инструментального проигрыша,
+ * чтобы индикатор проигрыша не перекрывал активный вокал.
  */
-function getKaraokeLineStyle(index, activeIndex, isManualScrollPaused) {
-  // До начала первой строки (во время вступления) показываем первые строки с градиентом
-  if (activeIndex < 0) {
-    const introDistance = index + 1;
-    let opacity = 0.1;
-    if (introDistance === 1) {
-      opacity = 0.65;
-    } else if (introDistance === 2) {
-      opacity = 0.4;
-    } else if (introDistance === 3) {
-      opacity = 0.22;
+function estimateLineVocalDuration(text) {
+  const cleaned = String(text || "").replace(/[♪♫🎵🎶•·.\-~_\s]+/g, "");
+  if (!cleaned) return 0;
+  return Math.min(4.0, Math.max(2.2, cleaned.length * 0.065));
+}
+
+/**
+ * Предварительно находит слоты вступления и длинных инструментальных проигрышей,
+ * чтобы индикаторы отображались без скачков высоты списка.
+ * Ключ Map — индекс следующей строки (targetIndex), над которой рендерится индикатор.
+ */
+function buildBreakSlots(lines) {
+  const slots = new Map();
+  if (!Array.isArray(lines) || lines.length === 0) return slots;
+
+  // Инструментальное вступление до первой строки (firstLineTime > 2 сек)
+  if (lines[0].time > INTRO_MIN_TIME_SEC) {
+    slots.set(0, {
+      targetIndex: 0,
+      startTime: 0,
+      endTime: lines[0].time,
+    });
+  }
+
+  // Длинные инструментальные проигрыши между строками (остаток паузы > 4 сек)
+  for (let i = 0; i < lines.length - 1; i++) {
+    const vocalDuration = estimateLineVocalDuration(lines[i].text);
+    const startTime = lines[i].time + vocalDuration;
+    const endTime = lines[i + 1].time;
+    if (endTime - startTime > INTERLUDE_MIN_TIME_UNTIL_NEXT_SEC) {
+      slots.set(i + 1, {
+        targetIndex: i + 1,
+        startTime,
+        endTime,
+      });
     }
+  }
+
+  return slots;
+}
+
+/**
+ * Вычисляет текущее состояние индикатора вступления / проигрыша для effectiveTime:
+ * - пока до следующей строки > 3 сек -> режим "dots" (4 переливающиеся точки);
+ * - за последние 3 сек (0 < timeUntilNext <= 3) -> режим "countdown" (3 → 2 → 1).
+ */
+function evaluateBreakState(lines, breakSlots, activeIndex, effectiveTime) {
+  if (!Array.isArray(lines) || lines.length === 0 || breakSlots.size === 0) {
     return {
-      opacity,
-      transform: "scale(1) translateY(0px)",
-      color: "#F5F5F5",
-      willChange: "transform, opacity",
-      pointerEvents: "auto",
+      ...EMPTY_BREAK_STATE,
+      timeUntilNext: 0,
+      progress: 0,
     };
   }
 
-  const distance = index - activeIndex;
-
-  // Прошлые (уже спетые) строки выше активной плавно растворяются и исчезают
-  // (при ручной прокрутке временно проявляются на 0.28, чтобы можно было кликнуть строку выше)
-  if (distance < 0) {
+  const candidateTargetIndex = activeIndex < 0 ? 0 : activeIndex + 1;
+  const slot = breakSlots.get(candidateTargetIndex);
+  if (!slot) {
     return {
-      opacity: isManualScrollPaused ? 0.28 : 0,
-      transform: isManualScrollPaused
-        ? "scale(1) translateY(0px)"
-        : "scale(1) translateY(-6px)",
+      ...EMPTY_BREAK_STATE,
+      timeUntilNext: 0,
+      progress: 0,
+    };
+  }
+
+  const timeUntilNext = slot.endTime - effectiveTime;
+  const isInsideBreak =
+    activeIndex < 0
+      ? timeUntilNext > 0
+      : effectiveTime >= slot.startTime && timeUntilNext > 0;
+
+  if (!isInsideBreak) {
+    return {
+      ...EMPTY_BREAK_STATE,
+      timeUntilNext: 0,
+      progress: 0,
+    };
+  }
+
+  if (timeUntilNext <= COUNTDOWN_WINDOW_SEC) {
+    const countdownDigit = Math.min(
+      3,
+      Math.max(1, Math.ceil(timeUntilNext))
+    );
+    return {
+      targetIndex: slot.targetIndex,
+      mode: "countdown",
+      countdownDigit,
+      timeUntilNext,
+      progress: 1,
+    };
+  }
+
+  const dotsWindowDuration = Math.max(
+    0.5,
+    slot.endTime - COUNTDOWN_WINDOW_SEC - slot.startTime
+  );
+  const progress = Math.max(
+    0,
+    Math.min(1, (effectiveTime - slot.startTime) / dotsWindowDuration)
+  );
+
+  return {
+    targetIndex: slot.targetIndex,
+    mode: "dots",
+    countdownDigit: null,
+    timeUntilNext,
+    progress,
+  };
+}
+
+/**
+ * Рассчитывает ступенчатую прозрачность, цвет и лёгкий transform: scale(1.03) для строк караоке
+ * без изменения размера шрифта и высоты строк списка:
+ * - уже спетые строки: distance === -1 -> 0.28, -2 -> 0.12, <= -3 -> 0;
+ * - активная строка: distance === 0 -> 1, #FFCC00, scale(1.03);
+ * - будущие строки: 1 -> 0.65, 2 -> 0.4, 3 -> 0.22, >= 4 -> 0.1.
+ */
+function getKaraokeLineStyle(
+  index,
+  activeIndex,
+  activeBreakTargetIndex,
+  isManualScrollPaused
+) {
+  let distance;
+
+  // Если сейчас активен индикатор вступления/проигрыша, он занимает центральную позицию (distance === 0)
+  if (activeBreakTargetIndex !== null) {
+    distance =
+      index < activeBreakTargetIndex
+        ? index - activeBreakTargetIndex
+        : index - activeBreakTargetIndex + 1;
+  } else if (activeIndex < 0) {
+    distance = index + 1;
+  } else {
+    distance = index - activeIndex;
+  }
+
+  // Прошлые (уже спетые) строки сверху: мягкое ступенчатое затухание вверх
+  if (distance < 0) {
+    let opacity = 0;
+    if (distance === -1) {
+      opacity = 0.28;
+    } else if (distance === -2) {
+      opacity = 0.12;
+    } else {
+      opacity = isManualScrollPaused ? 0.22 : 0;
+    }
+
+    return {
+      opacity,
+      transform:
+        distance <= -3 && !isManualScrollPaused
+          ? "scale(1) translateY(-4px)"
+          : "scale(1) translateY(0px)",
       color: "#F5F5F5",
       willChange: "transform, opacity",
-      pointerEvents: isManualScrollPaused ? "auto" : "none",
+      pointerEvents: opacity > 0 ? "auto" : "none",
     };
   }
 
@@ -181,12 +311,17 @@ export default function LyricsView({
     readSavedLyricsOffset(track?.id)
   );
   const [activeIndex, setActiveIndex] = useState(-1);
+  const [breakState, setBreakState] = useState(EMPTY_BREAK_STATE);
   const [isManualScrollPaused, setIsManualScrollPaused] = useState(false);
 
   const scrollContainerRef = useRef(null);
   const lineRefs = useRef([]);
+  const breakRefs = useRef({});
+  const dotRefs = useRef({});
+  const countdownRefs = useRef({});
   const scrollAnimRafRef = useRef(null);
   const activeIndexRef = useRef(-1);
+  const breakStateRef = useRef(EMPTY_BREAK_STATE);
   const offsetSecRef = useRef(offsetSec);
   const userScrollPauseUntilRef = useRef(0);
   const userScrollTimerRef = useRef(null);
@@ -198,6 +333,10 @@ export default function LyricsView({
   useEffect(() => {
     activeIndexRef.current = activeIndex;
   }, [activeIndex]);
+
+  useEffect(() => {
+    breakStateRef.current = breakState;
+  }, [breakState]);
 
   // Отменяет любую активную JS-анимацию прокрутки перед запуском новой
   const cancelScrollAnimation = useCallback(() => {
@@ -261,8 +400,13 @@ export default function LyricsView({
     setIsManualScrollPaused(false);
     userScrollPauseUntilRef.current = 0;
     lineRefs.current = [];
+    breakRefs.current = {};
+    dotRefs.current = {};
+    countdownRefs.current = {};
     activeIndexRef.current = -1;
     setActiveIndex(-1);
+    breakStateRef.current = EMPTY_BREAK_STATE;
+    setBreakState(EMPTY_BREAK_STATE);
 
     const savedOffset = readSavedLyricsOffset(track.id);
     offsetSecRef.current = savedOffset;
@@ -316,34 +460,150 @@ export default function LyricsView({
 
   const parsed = useMemo(() => parseLrc(rawLyrics), [rawLyrics]);
 
-  // Синхронизируем активную строку при паузе, внешней перемотке или изменении offsetSec
-  useEffect(() => {
-    if (!parsed.synced || parsed.lines.length === 0) {
-      if (activeIndexRef.current !== -1) {
-        activeIndexRef.current = -1;
-        setActiveIndex(-1);
+  const breakSlots = useMemo(
+    () => (parsed.synced ? buildBreakSlots(parsed.lines) : new Map()),
+    [parsed]
+  );
+
+  /**
+   * Прямое 60 FPS обновление DOM-стилей 4 переливающихся точек или цифры обратного отсчёта
+   * без лишних перерисовок React.
+   */
+  const paintBreakVisuals = useCallback((evalResult, effectiveTime) => {
+    const { targetIndex, mode, countdownDigit, timeUntilNext, progress } =
+      evalResult;
+    if (targetIndex === null || !mode) return;
+
+    if (mode === "dots") {
+      const dots = dotRefs.current[targetIndex];
+      if (!dots) return;
+
+      for (let d = 0; d < 4; d++) {
+        const el = dots[d];
+        if (!el) continue;
+
+        // Комбинация прогресса ожидания и бегущей волны слева направо
+        const fill = Math.max(0, Math.min(1, progress * 4 - d));
+        const wave = 0.5 + 0.5 * Math.sin(effectiveTime * 4.2 - d * 0.95);
+        const colorMix = Math.min(1, fill * 0.7 + wave * 0.45);
+
+        const g = Math.round(255 - 51 * colorMix); // 255 (#FFFFFF) -> 204 (#FFCC00)
+        const b = Math.round(255 - 255 * colorMix); // 255 -> 0
+        const opacity = Math.min(1, 0.25 + 0.75 * Math.min(1, fill * 0.55 + wave * 0.55));
+        const scale = 0.85 + wave * 0.28 + fill * 0.12;
+
+        el.style.backgroundColor = `rgb(255, ${g}, ${b})`;
+        el.style.opacity = opacity.toFixed(3);
+        el.style.transform = `scale(${scale.toFixed(3)})`;
       }
       return;
     }
 
+    if (mode === "countdown" && countdownDigit !== null) {
+      const el = countdownRefs.current[targetIndex];
+      if (!el) return;
+
+      // Доля секунды внутри текущего числа (0 -> 1): плавный импульс перед следующей цифрой
+      const beatElapsed = Math.max(
+        0,
+        Math.min(1, countdownDigit - timeUntilNext)
+      );
+      const scale = 1.24 - 0.3 * easeOutCubic(beatElapsed);
+      let opacity = 1;
+      if (beatElapsed < 0.12) {
+        opacity = 0.45 + (beatElapsed / 0.12) * 0.55;
+      } else if (beatElapsed > 0.78) {
+        opacity = 1 - ((beatElapsed - 0.78) / 0.22) * 0.35;
+      }
+
+      el.style.opacity = opacity.toFixed(3);
+      el.style.transform = `scale(${scale.toFixed(3)})`;
+    }
+  }, []);
+
+  /**
+   * Вычисляет активную строку и состояние вступления/проигрыша по effectiveTime.
+   * Вызывает setState только при фактической смене строки, режима или цифры отсчёта.
+   */
+  const syncTimeDerivedState = useCallback(
+    (effectiveTime) => {
+      if (!parsed.synced || parsed.lines.length === 0) {
+        if (activeIndexRef.current !== -1) {
+          activeIndexRef.current = -1;
+          setActiveIndex(-1);
+        }
+        if (breakStateRef.current.targetIndex !== null) {
+          breakStateRef.current = EMPTY_BREAK_STATE;
+          setBreakState(EMPTY_BREAK_STATE);
+        }
+        return;
+      }
+
+      const nextIdx = findActiveLineIndex(parsed.lines, effectiveTime);
+      if (nextIdx !== activeIndexRef.current) {
+        activeIndexRef.current = nextIdx;
+        setActiveIndex(nextIdx);
+      }
+
+      const evalResult = evaluateBreakState(
+        parsed.lines,
+        breakSlots,
+        nextIdx,
+        effectiveTime
+      );
+      const prevBreak = breakStateRef.current;
+
+      if (
+        evalResult.targetIndex !== prevBreak.targetIndex ||
+        evalResult.mode !== prevBreak.mode ||
+        evalResult.countdownDigit !== prevBreak.countdownDigit
+      ) {
+        const nextBreak = {
+          targetIndex: evalResult.targetIndex,
+          mode: evalResult.mode,
+          countdownDigit: evalResult.countdownDigit,
+        };
+        breakStateRef.current = nextBreak;
+        setBreakState(nextBreak);
+      }
+
+      paintBreakVisuals(evalResult, effectiveTime);
+    },
+    [parsed, breakSlots, paintBreakVisuals]
+  );
+
+  // Синхронизируем активную строку и индикатор при паузе, внешней перемотке или изменении offsetSec
+  useEffect(() => {
     const audio = audioRef?.current;
     const baseTime =
       audio && Number.isFinite(audio.currentTime)
         ? audio.currentTime
         : currentTime || 0;
-    const effectiveTime = baseTime + offsetSec;
-    const nextIdx = findActiveLineIndex(parsed.lines, effectiveTime);
+    syncTimeDerivedState(baseTime + offsetSec);
+  }, [currentTime, offsetSec, audioRef, syncTimeDerivedState]);
 
-    if (nextIdx !== activeIndexRef.current) {
-      activeIndexRef.current = nextIdx;
-      setActiveIndex(nextIdx);
-    }
-  }, [parsed, currentTime, offsetSec, audioRef]);
+  // Мгновенно применяем визуал к только что смонтированным точкам или цифре обратного отсчёта
+  useEffect(() => {
+    if (breakState.targetIndex === null || !parsed.synced) return;
+    const audio = audioRef?.current;
+    const baseTime =
+      audio && Number.isFinite(audio.currentTime)
+        ? audio.currentTime
+        : currentTime || 0;
+    const effectiveTime = baseTime + offsetSecRef.current;
+    const evalResult = evaluateBreakState(
+      parsed.lines,
+      breakSlots,
+      activeIndexRef.current,
+      effectiveTime
+    );
+    paintBreakVisuals(evalResult, effectiveTime);
+  }, [breakState, parsed, breakSlots, audioRef, currentTime, paintBreakVisuals]);
 
   /**
    * Высокочастотный 60 FPS трекинг audio.currentTime через requestAnimationFrame во время игры.
-   * Вычисляет effectiveTime = audio.currentTime + offsetSec и обновляет состояние React
-   * только в момент реальной смены строки, убирая задержки и лишние перерисовки на телефоне.
+   * Вычисляет effectiveTime = audio.currentTime + offsetSec, обновляет точки/отсчёт без лагов
+   * и вызывает setState только в момент реальной смены строки или этапа отсчёта.
    */
   useEffect(() => {
     if (!isPlaying || isEditing || !parsed.synced || parsed.lines.length === 0) {
@@ -355,19 +615,14 @@ export default function LyricsView({
     const tick = () => {
       const audio = audioRef?.current;
       if (audio && Number.isFinite(audio.currentTime)) {
-        const effectiveTime = audio.currentTime + offsetSecRef.current;
-        const nextIdx = findActiveLineIndex(parsed.lines, effectiveTime);
-        if (nextIdx !== activeIndexRef.current) {
-          activeIndexRef.current = nextIdx;
-          setActiveIndex(nextIdx);
-        }
+        syncTimeDerivedState(audio.currentTime + offsetSecRef.current);
       }
       rafId = requestAnimationFrame(tick);
     };
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [isPlaying, isEditing, parsed, audioRef]);
+  }, [isPlaying, isEditing, parsed, audioRef, syncTimeDerivedState]);
 
   // Поисковый запрос по очищенным названию и исполнителю
   const searchUrl = useMemo(() => {
@@ -428,22 +683,23 @@ export default function LyricsView({
 
   /**
    * Вычисляет целевой scrollTop строго через разницу getBoundingClientRect()
-   * активной строки и контейнера, удерживая активную строку на уровне 35% от верхнего края.
+   * целевого элемента (строки или индикатора проигрыша) и контейнера,
+   * удерживая фокус на уровне 35% от верхнего края.
    */
-  const scrollToLineIndex = useCallback(
-    (targetIdx) => {
+  const scrollToElement = useCallback(
+    (targetEl) => {
       const container = scrollContainerRef.current;
-      const lineEl = lineRefs.current[targetIdx];
-      if (!container || !lineEl) return;
+      if (!container || !targetEl) return;
 
       const containerRect = container.getBoundingClientRect();
-      const lineRect = lineEl.getBoundingClientRect();
-      const lineOffsetTop =
-        lineRect.top - containerRect.top + container.scrollTop;
-      const lineCenterInScroll = lineOffsetTop + lineRect.height / 2;
+      const targetRect = targetEl.getBoundingClientRect();
+      const targetOffsetTop =
+        targetRect.top - containerRect.top + container.scrollTop;
+      const targetCenterInScroll = targetOffsetTop + targetRect.height / 2;
 
       const targetScrollTop =
-        lineCenterInScroll - container.clientHeight * ACTIVE_LINE_VIEWPORT_RATIO;
+        targetCenterInScroll -
+        container.clientHeight * ACTIVE_LINE_VIEWPORT_RATIO;
 
       smoothScrollToTarget(
         container,
@@ -454,19 +710,35 @@ export default function LyricsView({
     [smoothScrollToTarget]
   );
 
-  // Автопрокрутка при смене активной строки (или после завершения паузы ручного скролла)
+  const scrollToLineIndex = useCallback(
+    (targetIdx) => {
+      scrollToElement(lineRefs.current[targetIdx]);
+    },
+    [scrollToElement]
+  );
+
+  // Автопрокрутка при смене активной строки или переходе в индикатор вступления/проигрыша
   useEffect(() => {
-    if (isEditing || !parsed.synced || activeIndex < 0) return;
+    if (isEditing || !parsed.synced) return;
     if (isManualScrollPaused || Date.now() < userScrollPauseUntilRef.current) {
       return;
     }
 
-    scrollToLineIndex(activeIndex);
+    if (breakState.targetIndex !== null) {
+      scrollToElement(breakRefs.current[breakState.targetIndex]);
+      return;
+    }
+
+    if (activeIndex >= 0) {
+      scrollToLineIndex(activeIndex);
+    }
   }, [
     activeIndex,
+    breakState.targetIndex,
     isEditing,
     parsed.synced,
     isManualScrollPaused,
+    scrollToElement,
     scrollToLineIndex,
   ]);
 
@@ -484,6 +756,8 @@ export default function LyricsView({
     const seekTime = Math.max(0, line.time - offsetSecRef.current);
     activeIndexRef.current = idx;
     setActiveIndex(idx);
+    breakStateRef.current = EMPTY_BREAK_STATE;
+    setBreakState(EMPTY_BREAK_STATE);
     onSeek(seekTime);
     scrollToLineIndex(idx);
   };
@@ -524,9 +798,9 @@ export default function LyricsView({
     ? {
         scrollBehavior: "auto",
         maskImage:
-          "linear-gradient(to bottom, transparent 0%, black 22%, black 75%, transparent 100%)",
+          "linear-gradient(to bottom, transparent 0%, black 18%, black 78%, transparent 100%)",
         WebkitMaskImage:
-          "linear-gradient(to bottom, transparent 0%, black 22%, black 75%, transparent 100%)",
+          "linear-gradient(to bottom, transparent 0%, black 18%, black 78%, transparent 100%)",
       }
     : { scrollBehavior: "auto" };
 
@@ -711,23 +985,80 @@ export default function LyricsView({
           {!loading && parsed.synced && parsed.lines.length > 0 && (
             <div className="w-full max-w-3xl mx-auto px-6 sm:px-10 pt-[35vh] pb-[65vh] space-y-5 text-center overflow-x-hidden">
               {parsed.lines.map((line, idx) => {
+                const breakSlot = breakSlots.get(idx);
+                const isBreakActiveHere = breakState.targetIndex === idx;
                 const lineStyle = getKaraokeLineStyle(
                   idx,
                   activeIndex,
+                  breakState.targetIndex,
                   isManualScrollPaused
                 );
                 return (
-                  <p
-                    key={`${idx}-${line.time}`}
-                    ref={(el) => {
-                      lineRefs.current[idx] = el;
-                    }}
-                    onClick={() => handleLineClick(line, idx)}
-                    style={lineStyle}
-                    className="w-full break-words origin-center cursor-pointer select-none text-xl md:text-2xl leading-snug font-bold transition-[transform,opacity,color] duration-500 ease-out"
-                  >
-                    {line.text}
-                  </p>
+                  <React.Fragment key={`${idx}-${line.time}`}>
+                    {/* Слот индикатора вступления / длинного проигрыша прямо над следующей строкой */}
+                    {breakSlot && (
+                      <div
+                        ref={(el) => {
+                          breakRefs.current[idx] = el;
+                        }}
+                        aria-hidden={!isBreakActiveHere}
+                        className={`h-14 flex items-center justify-center select-none pointer-events-none transition-[opacity,transform] duration-500 ease-out ${
+                          isBreakActiveHere
+                            ? "opacity-100 scale-100"
+                            : "opacity-0 scale-95"
+                        }`}
+                      >
+                        {isBreakActiveHere && breakState.mode === "dots" && (
+                          <div
+                            className="flex items-center justify-center gap-3.5"
+                            aria-label="Инструментальное вступление"
+                          >
+                            {[0, 1, 2, 3].map((dotIdx) => (
+                              <span
+                                key={dotIdx}
+                                ref={(el) => {
+                                  if (!dotRefs.current[idx]) {
+                                    dotRefs.current[idx] = [];
+                                  }
+                                  dotRefs.current[idx][dotIdx] = el;
+                                }}
+                                style={{
+                                  willChange:
+                                    "transform, opacity, background-color",
+                                }}
+                                className="w-3 h-3 rounded-full bg-[#FFFFFF]/40"
+                              />
+                            ))}
+                          </div>
+                        )}
+
+                        {isBreakActiveHere &&
+                          breakState.mode === "countdown" &&
+                          breakState.countdownDigit !== null && (
+                            <span
+                              ref={(el) => {
+                                countdownRefs.current[idx] = el;
+                              }}
+                              style={{ willChange: "transform, opacity" }}
+                              className="text-4xl md:text-5xl font-extrabold tabular-nums leading-none text-[#FFCC00]"
+                            >
+                              {breakState.countdownDigit}
+                            </span>
+                          )}
+                      </div>
+                    )}
+
+                    <p
+                      ref={(el) => {
+                        lineRefs.current[idx] = el;
+                      }}
+                      onClick={() => handleLineClick(line, idx)}
+                      style={lineStyle}
+                      className="w-full break-words origin-center cursor-pointer select-none text-xl md:text-2xl leading-snug font-bold transition-[transform,opacity,color] duration-500 ease-out"
+                    >
+                      {line.text}
+                    </p>
+                  </React.Fragment>
                 );
               })}
             </div>
