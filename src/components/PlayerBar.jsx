@@ -75,6 +75,42 @@ function makeSmoothClock() {
   };
 }
 
+
+function createSmoothAudioClock() {
+  let lastRaw = -1;
+  let anchorNow = 0;
+  let lastOut = -1;
+  return {
+    reset() {
+      lastRaw = -1;
+      lastOut = -1;
+    },
+    read(audio, now, fallbackDur) {
+      const dur =
+        Number.isFinite(audio.duration) && audio.duration > 0
+          ? audio.duration
+          : fallbackDur;
+      const raw = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+      if (raw !== lastRaw) {
+        lastRaw = raw;
+        anchorNow = now;
+      }
+      let smooth = raw;
+      if (!audio.paused && !audio.seeking && audio.readyState >= 2) {
+        const dt = Math.min(0.25, Math.max(0, (now - anchorNow) / 1000));
+        smooth = raw + dt * (audio.playbackRate || 1);
+      }
+      if (dur > 0) smooth = Math.min(dur, smooth);
+      if (lastOut >= 0 && smooth < lastOut && lastOut - smooth < 0.2) {
+        smooth = lastOut;
+      } else {
+        lastOut = smooth;
+      }
+      return { time: smooth, dur };
+    },
+  };
+}
+
 function formatTime(sec) {
   if (!Number.isFinite(sec) || sec < 0) return "0:00";
   const m = Math.floor(sec / 60);
@@ -118,6 +154,7 @@ export default function PlayerBar({
   const isDraggingRef = useRef(false);
   const lastDragTimeRef = useRef(null);
   const commitGuardUntilRef = useRef(0);
+  const lastPctRef = useRef('0.000');
   const resolveAudio = useCallback(() => (typeof getActiveAudio === 'function' ? getActiveAudio() : null) || audioRef?.current || null, [getActiveAudio, audioRef]);
 
   // Загрузка мини-обложки активного трека из кэша или Google Диска
@@ -144,6 +181,7 @@ export default function PlayerBar({
     const pct =
       safeDur > 0 ? Math.max(0, Math.min(100, (safeTime / safeDur) * 100)) : 0;
     const precisePct = pct.toFixed(3);
+    lastPctRef.current = precisePct;
 
     if (fillRef.current) {
       fillRef.current.style.width = `${precisePct}%`;
@@ -184,11 +222,14 @@ export default function PlayerBar({
   useEffect(() => {
     if (!isPlaying) return;
     let rafId = 0;
+    const clock = createSmoothAudioClock();
     const tick = (now) => {
       const audio = resolveAudio();
       if (audio && !isDraggingRef.current && now >= commitGuardUntilRef.current && !audio.seeking) {
-        const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : duration;
-        paintProgress(audio.currentTime, dur);
+        const sample = clock.read(audio, now, duration);
+        paintProgress(sample.time, sample.dur);
+      } else {
+        clock.reset();
       }
       rafId = requestAnimationFrame(tick);
     };
@@ -345,7 +386,7 @@ export default function PlayerBar({
               <div
                 ref={fillRef}
                 className="absolute inset-y-0 left-0 bg-[#FFCC00] rounded-full"
-                style={{ width: "0.000%", willChange: "width", transition: "none" }}
+                style={{ width: `${lastPctRef.current}%`, willChange: "width" }}
               />
 
               <div
@@ -360,7 +401,7 @@ export default function PlayerBar({
                     : "scale-95"
                 }`}
                 style={{
-                  left: "calc(0.000% - 6px)",
+                  left: `calc(${lastPctRef.current}% - 6px)`,
                   willChange: "left, transform",
                   transition: "transform 100ms ease",
                 }}
