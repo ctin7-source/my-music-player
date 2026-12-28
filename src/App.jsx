@@ -895,26 +895,38 @@ export default function App() {
       const trackKey = String(track.id);
       if (copyingFriendIds.has(trackKey)) return null;
 
-      const alreadyOwned =
-        (track.drive_audio_id &&
-          ownedFingerprints.has(`drive:${track.drive_audio_id}`)) ||
-        (track.youtube_id && ownedFingerprints.has(`yt:${track.youtube_id}`)) ||
-        (track.yandex_track_id &&
-          ownedFingerprints.has(`ym:${track.yandex_track_id}`));
+      const copies = rawTracks.filter((t) => {
+        if (normalizeEmail(t.owner_email) !== email) return false;
+        if (track.drive_audio_id && t.drive_audio_id === track.drive_audio_id) return true;
+        if (track.youtube_id && t.youtube_id === track.youtube_id) return true;
+        if (track.yandex_track_id && String(t.yandex_track_id) === String(track.yandex_track_id)) return true;
+        return false;
+      });
 
-      if (alreadyOwned) {
-        setManagedStatusMessage(
-          "Этот трек уже есть в «Облачном диске → Мои треки».",
-          3000
-        );
-        return null;
-      }
-
-      setManagedStatusMessage("");
       setCopyingFriendIds((prev) => new Set(prev).add(trackKey));
-
       try {
-        const insertPayload = {
+        if (copies.length > 0) {
+          const ids = copies.map((c) => c.id);
+          const idSet = new Set(ids.map(String));
+          const { error } = await supabase.from("tracks").delete().in("id", ids);
+          if (error) throw new Error(error.message);
+          if (audio.currentTrackId && idSet.has(String(audio.currentTrackId))) {
+            audio.resetAudioState();
+            setIsLyricsOpen(false);
+          }
+          setRawTracks((prev) => {
+            const updated = prev.filter((t) => !idSet.has(String(t.id)));
+            writeJsonToStorage(OFFLINE_TRACKS_KEY, updated);
+            return updated;
+          });
+          for (const cid of ids) {
+            await removeCachedAudio(String(cid)).catch(() => {});
+            audio.evictTrackFromBlobCache(String(cid));
+          }
+          return null;
+        }
+
+        const payload = {
           owner_email: email,
           title: track.title || "Без названия",
           artist: track.artist || "Неизвестный исполнитель",
@@ -924,36 +936,21 @@ export default function App() {
           yandex_track_id: track.yandex_track_id || null,
           lyrics: track.lyrics || null,
           source: "youtube",
+          is_liked: false,
         };
-        if ("is_liked" in track) insertPayload.is_liked = false;
-        if ("duration" in track && track.duration !== undefined) {
-          insertPayload.duration = track.duration;
-        }
-        const { data, error } = await supabase
-          .from("tracks")
-          .insert(insertPayload)
-          .select()
-          .single();
-
+        if (track.duration != null) payload.duration = track.duration;
+        const { data, error } = await supabase.from("tracks").insert(payload).select().single();
         if (error) throw new Error(error.message);
-
         if (data) {
           setRawTracks((prev) => {
             const updated = [data, ...prev];
             writeJsonToStorage(OFFLINE_TRACKS_KEY, updated);
             return updated;
           });
-          setManagedStatusMessage(
-            `«${data.title}» добавлен в «Облачный диск → Мои треки».`,
-            3000
-          );
         }
-
         return data || null;
       } catch (err) {
-        setManagedStatusMessage(
-          "Не удалось добавить трек от друга: " + (err?.message || String(err))
-        );
+        setManagedStatusMessage("Ошибка: " + (err?.message || String(err)), 4000);
         return null;
       } finally {
         setCopyingFriendIds((prev) => {
@@ -963,12 +960,7 @@ export default function App() {
         });
       }
     },
-    [
-      resolveOwnerEmail,
-      copyingFriendIds,
-      ownedFingerprints,
-      setManagedStatusMessage,
-    ]
+    [resolveOwnerEmail, copyingFriendIds, rawTracks, audio, setManagedStatusMessage]
   );
 
   const handleToggleDownload = useCallback(

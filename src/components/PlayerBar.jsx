@@ -111,6 +111,13 @@ function createSmoothAudioClock() {
   };
 }
 
+function getDomAudio() {
+  if (typeof document === "undefined") return null;
+  const list = document.querySelectorAll("audio");
+  for (const a of list) if (!a.paused && a.getAttribute("src")) return a;
+  for (const a of list) if (a.getAttribute("src")) return a;
+  return null;
+}
 function formatTime(sec) {
   if (!Number.isFinite(sec) || sec < 0) return "0:00";
   const m = Math.floor(sec / 60);
@@ -178,70 +185,60 @@ export default function PlayerBar({
   const paintProgress = useCallback((time, dur) => {
     const safeDur = Number.isFinite(dur) && dur > 0 ? dur : 0;
     const safeTime = Number.isFinite(time) && time >= 0 ? time : 0;
-    const pct =
-      safeDur > 0 ? Math.max(0, Math.min(100, (safeTime / safeDur) * 100)) : 0;
-    const precisePct = pct.toFixed(3);
-    lastPctRef.current = precisePct;
-
-    if (fillRef.current) {
-      fillRef.current.style.width = `${precisePct}%`;
-    }
-    if (thumbRef.current) {
-      thumbRef.current.style.left = `calc(${precisePct}% - 6px)`;
-    }
+    const pct = safeDur > 0 ? Math.max(0, Math.min(100, (safeTime / safeDur) * 100)).toFixed(4) : "0.0000";
+    if (fillRef.current) fillRef.current.style.width = `${pct}%`;
+    if (thumbRef.current) thumbRef.current.style.left = `calc(${pct}% - 6px)`;
     if (timeTextRef.current) {
-      timeTextRef.current.textContent = formatTime(safeTime);
+      const txt = formatTime(safeTime);
+      if (timeTextRef.current.textContent !== txt) timeTextRef.current.textContent = txt;
     }
   }, []);
 
-  // Сброс защиты коммита при смене трека
   useEffect(() => {
     commitGuardUntilRef.current = 0;
     isDraggingRef.current = false;
     lastDragTimeRef.current = null;
     setIsDragging(false);
+    paintProgress(0, duration || 0);
   }, [track?.id]);
 
-  // Синхронизация положения ползунка при паузе, смене трека или внешней перемотке
   useEffect(() => {
-    if (
-      !isPlaying &&
-      !isDraggingRef.current &&
-      performance.now() >= commitGuardUntilRef.current
-    ) {
-      const audio = resolveAudio();
-      const liveTime =
-        audio && Number.isFinite(audio.currentTime) && track
-          ? audio.currentTime
-          : currentTime;
-      paintProgress(liveTime, duration);
-    }
-  }, [isPlaying, currentTime, duration, track?.id, audioRef, track, paintProgress]);
+    if (isPlaying || isDraggingRef.current || performance.now() < commitGuardUntilRef.current) return;
+    const a = getDomAudio();
+    const t = a && Number.isFinite(a.currentTime) && track ? a.currentTime : currentTime;
+    const d = a && Number.isFinite(a.duration) && a.duration > 0 ? a.duration : duration;
+    paintProgress(t, d);
+  }, [isPlaying, currentTime, duration, track?.id, paintProgress]);
 
-  // Плавный цикл 60/120 FPS через requestAnimationFrame во время воспроизведения
   useEffect(() => {
     if (!isPlaying) return;
-    let rafId = 0;
-    const clock = createSmoothAudioClock();
+    let raf = 0, lastRaw = -1, stamp = performance.now(), pos = -1;
     const tick = (now) => {
-      const audio = resolveAudio();
-      if (audio && !isDraggingRef.current && now >= commitGuardUntilRef.current && !audio.seeking) {
-        const sample = clock.read(audio, now, duration);
-        paintProgress(sample.time, sample.dur);
-      } else {
-        clock.reset();
+      if (!isDraggingRef.current && now >= commitGuardUntilRef.current) {
+        const a = getDomAudio();
+        if (a && !a.seeking) {
+          const d = Number.isFinite(a.duration) && a.duration > 0 ? a.duration : duration;
+          const raw = Number.isFinite(a.currentTime) ? a.currentTime : 0;
+          if (raw !== lastRaw) { lastRaw = raw; stamp = now; }
+          let cur = raw;
+          if (!a.paused && a.readyState >= 2) {
+            cur = raw + Math.min(0.25, Math.max(0, (now - stamp) / 1000)) * (a.playbackRate || 1);
+          }
+          if (d > 0) cur = Math.min(d, cur);
+          if (pos < 0 || Math.abs(cur - pos) > 0.35 || cur >= pos) pos = cur;
+          paintProgress(pos, d);
+        }
       }
-      rafId = requestAnimationFrame(tick);
+      raf = requestAnimationFrame(tick);
     };
-    rafId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafId);
-  }, [isPlaying, resolveAudio, duration, paintProgress]);
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [isPlaying, duration, track?.id, paintProgress]);
 
-  // Точное вычисление целевого времени трека по горизонтальной координате указателя
   const computeTimeFromClientX = useCallback(
     (clientX) => {
       const el = barTrackRef.current;
-      const audio = resolveAudio();
+      const audio = getDomAudio();
       const dur =
         audio && Number.isFinite(audio.duration) && audio.duration > 0
           ? audio.duration

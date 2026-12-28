@@ -57,7 +57,7 @@ const TrackRow = React.memo(function TrackRow({
     let active = true;
     setCoverUrl(null);
     if (track.drive_cover_id) {
-      getCoverObjectUrl(track.drive_cover_id, accessToken).then((url) => {
+      getCoverObjectUrl(track.drive_cover_id, isFriendTrack ? null : accessToken).then((url) => {
         if (active && url) setCoverUrl(url);
       });
     }
@@ -244,11 +244,11 @@ const TrackRow = React.memo(function TrackRow({
           type="button"
           onClick={(e) => {
             e.stopPropagation();
-            if (!isAlreadyOwned && !isCopyingFriend) {
+            if (!isCopyingFriend) {
               onAddFriendTrack(track);
             }
           }}
-          disabled={isCopyingFriend || isAlreadyOwned}
+          disabled={isCopyingFriend}
           title={
             isAlreadyOwned
               ? "Этот трек уже есть в «Облачном диске → Мои треки»"
@@ -256,7 +256,7 @@ const TrackRow = React.memo(function TrackRow({
           }
           className={`flex items-center gap-1 px-2 py-1 border text-[11px] font-medium transition-colors shrink-0 ${
             isAlreadyOwned
-              ? "bg-[#181818] border-[#22C55E]/40 text-[#22C55E] cursor-default"
+              ? "bg-[#181818] border-[#22C55E]/40 text-[#22C55E] hover:border-red-500/60 hover:text-red-400 cursor-pointer"
               : "bg-[#181818] border-[#2A2A2A] text-[#F5F5F5] hover:border-[#FFCC00] hover:text-[#FFCC00] disabled:opacity-50"
           }`}
         >
