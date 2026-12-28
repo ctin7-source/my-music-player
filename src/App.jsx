@@ -246,6 +246,13 @@ export default function App() {
   const [cloudDeleteTrack, setCloudDeleteTrack] = useState(null);
   const [isDeletingFromCloud, setIsDeletingFromCloud] = useState(false);
 
+  // Раздел «Удалённое» (чёрный список ignored_tracks)
+  const [ignoredTracks, setIgnoredTracks] = useState([]);
+  const [isLoadingIgnored, setIsLoadingIgnored] = useState(false);
+  const [restoringIgnoredIds, setRestoringIgnoredIds] = useState(
+    () => new Set()
+  );
+
   // Состояние Яндекс «Моей волны»
   const [isRefreshingWave, setIsRefreshingWave] = useState(false);
   const [waveStatusText, setWaveStatusText] = useState("");
@@ -690,6 +697,63 @@ export default function App() {
     [resolveOwnerEmail, getActiveAudio]
   );
 
+  // Загрузка чёрного списка удалённых треков (ignored_tracks) текущего пользователя
+  const loadIgnoredTracks = useCallback(async (userEmail) => {
+    const email = normalizeEmail(userEmail);
+    if (!isValidEmail(email)) return [];
+
+    setIsLoadingIgnored(true);
+    try {
+      let { data, error } = await supabase
+        .from("ignored_tracks")
+        .select("*")
+        .eq("owner_email", email)
+        .order("created_at", { ascending: false });
+
+      if (error) {
+        const fallbackRes = await supabase
+          .from("ignored_tracks")
+          .select("*")
+          .eq("owner_email", email);
+        data = fallbackRes.data;
+        error = fallbackRes.error;
+      }
+
+      if (error) {
+        console.warn("Ошибка загрузки ignored_tracks:", error);
+        return [];
+      }
+
+      const dbRows = Array.isArray(data) ? data : [];
+      setIgnoredTracks((prev) => {
+        // Сохраняем свежие локальные (оптимистичные) записи, пока бот ещё не перенёс их из drive_delete_queue
+        const now = Date.now();
+        const pendingLocal = prev.filter((item) => {
+          if (!item._isOptimistic) return false;
+          if (now - (item._addedAt || 0) > 60_000) return false;
+          return !dbRows.some(
+            (dbRow) =>
+              (item.youtube_id && dbRow.youtube_id === item.youtube_id) ||
+              (item.yandex_track_id &&
+                String(dbRow.yandex_track_id) ===
+                  String(item.yandex_track_id)) ||
+              (item.title &&
+                dbRow.title === item.title &&
+                (dbRow.artist || "") === (item.artist || ""))
+          );
+        });
+        return [...pendingLocal, ...dbRows];
+      });
+
+      return dbRows;
+    } catch (err) {
+      console.warn("Исключение при чтении ignored_tracks:", err);
+      return [];
+    } finally {
+      setIsLoadingIgnored(false);
+    }
+  }, []);
+
   // Загрузка списка треков, друзей и лайков из Supabase
   const loadLibrary = useCallback(async (userEmail) => {
     const email = normalizeEmail(userEmail);
@@ -697,6 +761,7 @@ export default function App() {
 
     setIsLoading(true);
     setStatusMessage("");
+    loadIgnoredTracks(email);
 
     try {
       const [tracksRes, usersRes, likesRes] = await Promise.all([
@@ -760,7 +825,14 @@ export default function App() {
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [loadIgnoredTracks]);
+
+  // Обновляем список удалённых треков при открытии раздела «Удалённое»
+  useEffect(() => {
+    if (authStatus === "allowed" && activeView.type === "deleted" && ownerEmail) {
+      loadIgnoredTracks(ownerEmail);
+    }
+  }, [authStatus, activeView.type, ownerEmail, loadIgnoredTracks]);
 
   // Проверка доступа email в allowed_users (таймаут 3 сек)
   const checkAllowedUser = useCallback(async (email) => {
@@ -986,6 +1058,7 @@ export default function App() {
     setSavedUserName("");
     setAllowedUsers([]);
     setRawTracks([]);
+    setIgnoredTracks([]);
     setLikedIds(new Set());
     setCurrentTrackId(null);
     setIsPlaying(false);
@@ -1114,6 +1187,13 @@ export default function App() {
         title: "ЯНДЕКС · Мои треки",
         empty:
           "В разделе «ЯНДЕКС · Мои треки» пока пусто. Перенеси треки или сохрани понравившиеся из «Моей волны».",
+      };
+    }
+    if (activeView.type === "deleted") {
+      return {
+        title: "Удалённое",
+        empty:
+          "Список «Удалённое» пуст. Треки, удалённые из облака удержанием кнопки скачивания, появятся здесь.",
       };
     }
     if (activeView.type === "liked") {
@@ -1393,34 +1473,39 @@ export default function App() {
 
   /**
    * Полное удаление трека с сайта и из Google Диска:
-   * 1) Ставит drive_audio_id / drive_cover_id в таблицу drive_delete_queue для bot.py;
-   * 2) Удаляет запись из tracks в Supabase и мгновенно убирает трек из интерфейса (ставит на паузу, если играл).
+   * 1) Ставит drive_audio_id / drive_cover_id / youtube_id / yandex_track_id / title / artist
+   *    в таблицу drive_delete_queue для bot.py;
+   * 2) Удаляет запись из tracks в Supabase, обновляет локальный список ignoredTracks
+   *    и мгновенно убирает трек из интерфейса (ставит на паузу, если играл).
    */
   const handleConfirmCloudDelete = useCallback(async () => {
     if (!cloudDeleteTrack || isDeletingFromCloud) return;
     const track = cloudDeleteTrack;
     const trackKey = String(track.id);
+    const deleteOwnerEmail =
+      normalizeEmail(track.owner_email) || resolveOwnerEmail();
     setIsDeletingFromCloud(true);
     setStatusMessage("");
 
     try {
-      // 1. Очередь физического удаления файлов с Google Диска через bot.py
-      if (track.drive_audio_id || track.drive_cover_id) {
-        const { error: queueError } = await supabase
-          .from("drive_delete_queue")
-          .insert({
-            owner_email:
-              normalizeEmail(track.owner_email) || resolveOwnerEmail(),
-            drive_audio_id: track.drive_audio_id || null,
-            drive_cover_id: track.drive_cover_id || null,
-          });
+      // 1. Очередь физического удаления файлов с Google Диска и добавления в ignored_tracks через bot.py
+      const { error: queueError } = await supabase
+        .from("drive_delete_queue")
+        .insert({
+          owner_email: deleteOwnerEmail,
+          drive_audio_id: track.drive_audio_id || null,
+          drive_cover_id: track.drive_cover_id || null,
+          youtube_id: track.youtube_id || null,
+          yandex_track_id: track.yandex_track_id || null,
+          title: track.title || null,
+          artist: track.artist || null,
+        });
 
-        if (queueError) {
-          console.error(
-            "Ошибка добавления файлов в drive_delete_queue:",
-            queueError
-          );
-        }
+      if (queueError) {
+        console.error(
+          "Ошибка добавления файлов в drive_delete_queue:",
+          queueError
+        );
       }
 
       // 2. Удаление трека из таблицы tracks в Supabase
@@ -1432,6 +1517,22 @@ export default function App() {
       if (deleteError) {
         throw new Error(deleteError.message);
       }
+
+      // Сразу добавляем трек в локальный список «Удалённое», чтобы он мгновенно появился в разделе
+      const optimisticIgnoredRow = {
+        id: `pending_${trackKey}_${Date.now()}`,
+        owner_email: deleteOwnerEmail,
+        youtube_id: track.youtube_id || null,
+        yandex_track_id: track.yandex_track_id || null,
+        title: track.title || "Без названия",
+        artist: track.artist || "Неизвестный исполнитель",
+        source:
+          track.source || (track.yandex_track_id ? "yandex_likes" : "youtube"),
+        created_at: new Date().toISOString(),
+        _isOptimistic: true,
+        _addedAt: Date.now(),
+      };
+      setIgnoredTracks((prev) => [optimisticIgnoredRow, ...prev]);
 
       // Если удалённый трек играл или был выбран — ставим на паузу и очищаем оба <audio>
       if (String(currentTrackIdRef.current) === trackKey) {
@@ -1498,6 +1599,64 @@ export default function App() {
     revokeIfNotCached,
     evictTrackFromBlobCache,
   ]);
+
+  /**
+   * Возврат трека из раздела «Удалённое» в синхронизацию (удаление записи из ignored_tracks).
+   */
+  const handleRestoreIgnoredTrack = useCallback(
+    async (row) => {
+      if (!row || !row.id) return;
+      const rowKey = String(row.id);
+      if (restoringIgnoredIds.has(rowKey)) return;
+
+      setRestoringIgnoredIds((prev) => new Set(prev).add(rowKey));
+      setStatusMessage("");
+
+      try {
+        if (row._isOptimistic) {
+          const email = resolveOwnerEmail();
+          if (email && row.youtube_id) {
+            await supabase
+              .from("ignored_tracks")
+              .delete()
+              .eq("owner_email", email)
+              .eq("youtube_id", row.youtube_id);
+          } else if (email && row.yandex_track_id) {
+            await supabase
+              .from("ignored_tracks")
+              .delete()
+              .eq("owner_email", email)
+              .eq("yandex_track_id", row.yandex_track_id);
+          }
+        } else {
+          const { error } = await supabase
+            .from("ignored_tracks")
+            .delete()
+            .eq("id", row.id);
+
+          if (error) {
+            throw new Error(error.message);
+          }
+        }
+
+        setIgnoredTracks((prev) =>
+          prev.filter((item) => String(item.id) !== rowKey)
+        );
+      } catch (err) {
+        setStatusMessage(
+          "Не удалось вернуть трек в синхронизацию: " +
+            (err?.message || String(err))
+        );
+      } finally {
+        setRestoringIgnoredIds((prev) => {
+          const next = new Set(prev);
+          next.delete(rowKey);
+          return next;
+        });
+      }
+    },
+    [restoringIgnoredIds, resolveOwnerEmail]
+  );
 
   /**
    * Короткий клик по кнопке скачивания (↓):
@@ -2938,6 +3097,7 @@ export default function App() {
           likedCount={likedTracks.length}
           yandexWaveCount={yandexWaveTracks.length}
           yandexLikesCount={yandexLikesTracks.length}
+          deletedCount={ignoredTracks.length}
           friends={friends}
           currentUserName={currentUserName}
           currentUserEmail={ownerEmail}
@@ -2972,6 +3132,11 @@ export default function App() {
           waveStatusText={waveStatusText}
           onRefreshWave={handleRefreshWave}
           onSaveWaveTrack={handleSaveWaveTrack}
+          isDeletedView={activeView.type === "deleted"}
+          ignoredTracks={ignoredTracks}
+          isLoadingIgnored={isLoadingIgnored}
+          restoringIgnoredIds={restoringIgnoredIds}
+          onRestoreIgnoredTrack={handleRestoreIgnoredTrack}
           needsDriveReauth={needsDriveReauth}
           isReauthingDrive={isReauthingDrive}
           onReauthDrive={handleReauthDrive}

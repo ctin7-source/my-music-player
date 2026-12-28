@@ -12,6 +12,7 @@ import {
   Waves,
   Volume2,
   VolumeX,
+  Trash2,
 } from "lucide-react";
 
 function SidebarContent({
@@ -21,6 +22,7 @@ function SidebarContent({
   likedCount = 0,
   yandexWaveCount = 0,
   yandexLikesCount = 0,
+  deletedCount = 0,
   friends = [],
   currentUserName,
   currentUserEmail,
@@ -46,6 +48,7 @@ function SidebarContent({
   const isLikedActive = activeView.type === "liked";
   const isYandexWaveActive = activeView.type === "yandex_wave";
   const isYandexLikesActive = activeView.type === "yandex_likes";
+  const isDeletedActive = activeView.type === "deleted";
 
   const handleSelect = (view) => {
     onSelectView(view);
@@ -184,6 +187,31 @@ function SidebarContent({
             </span>
           </button>
         </div>
+
+        {/* Раздел «Удалённое» (управление чёрным списком ignored_tracks) */}
+        <button
+          type="button"
+          onClick={() => handleSelect({ type: "deleted" })}
+          className={`flex items-center justify-between gap-3 px-4 py-3 text-sm font-medium border-b border-[#2A2A2A] shrink-0 transition-colors ${
+            isDeletedActive
+              ? "bg-[#121212] text-[#FFFFFF] border-l-2 border-l-[#FFCC00]"
+              : "bg-[#181818] text-[#8A8A8A] hover:text-[#F5F5F5] hover:bg-[#202020]"
+          }`}
+        >
+          <span className="flex items-center gap-2.5 truncate">
+            <Trash2
+              size={16}
+              strokeWidth={1.75}
+              className={
+                isDeletedActive ? "text-[#FFCC00] shrink-0" : "shrink-0"
+              }
+            />
+            <span className="truncate">Удалённое</span>
+          </span>
+          <span className="text-xs text-[#8A8A8A] tabular-nums">
+            {deletedCount}
+          </span>
+        </button>
 
         <div className="flex-1 min-h-0" />
 

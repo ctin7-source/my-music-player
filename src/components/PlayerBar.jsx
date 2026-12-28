@@ -269,7 +269,12 @@ export default function PlayerBar({
               <img
                 src={coverUrl}
                 alt={track.title}
-                className="w-full h-full object-cover object-center"
+                className={`w-full h-full object-cover object-center ${
+                  !track?.source ||
+                  track.source.trim().toLowerCase() === "youtube"
+                    ? "scale-[1.35]"
+                    : ""
+                }`}
               />
             ) : (
               <Music size={16} className="text-[#8A8A8A]" />
