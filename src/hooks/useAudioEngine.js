@@ -492,6 +492,9 @@ export function useAudioEngine({
             tryNextFallbackSource(nextUrl);
           }
         }
+        return;
+      }
+
       // 2. Все прямые ссылки исчерпаны: проверяем OAuth (только если токен уже есть, без фонового popup и без CORS fetch к drive.google.com)
       if (!queue.triedOAuth && queue.track.drive_audio_id) {
         queue.triedOAuth = true;
