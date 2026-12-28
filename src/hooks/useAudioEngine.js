@@ -10,6 +10,7 @@ import { cleanTrackMetadata } from "../lib/lyrics";
 const FADE_OUT_SECONDS = 4;
 const MOBILE_MAX_VOLUME_SCALE = 0.82;
 const VOLUME_STORAGE_KEY = "player_volume";
+const MUTED_STORAGE_KEY = "player_muted";
 
 /**
  * Определяет мобильное устройство (смартфон/планшет или узкий экран < 768px).
@@ -63,14 +64,23 @@ function readSavedVolume() {
   }
 }
 
+function readSavedMuted() {
+  try {
+    return localStorage.getItem(MUTED_STORAGE_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Аудиодвижок плеера:
  * - primaryAudioRef + fallbackAudioRef (прямые ссылки Google Drive + авторизованный Drive API резерв);
  * - Web Audio API (эквалайзер «Поп» + компрессор только для ПК);
+ * - раздельные состояния volume (0..1) и isMuted (true/false): при Mute ползунок остаётся на своей позиции
+ *   и может свободно двигаться в тишине, меняя целевой уровень громкости;
  * - потолок громкости 0.82 на телефоне и плавный fade-out за 4 секунды до конца;
  * - 2 состояния повтора: 'all' (по умолчанию, кнопка потухшая — список по кругу) и 'one' (кнопка жёлтая — один трек по кругу);
- * - оперативный blobUrlCache, IndexedDB, Smart Shuffle 70% и Media Session API;
- * - без навязчивых баннеров авторизации Google Диска в списке треков.
+ * - оперативный blobUrlCache, IndexedDB, Smart Shuffle 70% и Media Session API.
  */
 export function useAudioEngine({
   authStatus,
@@ -88,9 +98,11 @@ export function useAudioEngine({
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
 
+  // Раздельные состояния громкости (volume) и беззвучного режима (isMuted)
   const initialVolume = useMemo(() => readSavedVolume(), []);
-  const [volume, setVolume] = useState(initialVolume);
-  const lastVolumeRef = useRef(initialVolume > 0 ? initialVolume : 0.7);
+  const initialMuted = useMemo(() => readSavedMuted(), []);
+  const [volume, setVolumeState] = useState(initialVolume);
+  const [isMuted, setIsMutedState] = useState(initialMuted);
 
   const [shuffle, setShuffle] = useState(false);
   // Строго 2 состояния повтора: "all" (по умолчанию, весь список по кругу) и "one" (один трек по кругу)
@@ -123,6 +135,7 @@ export function useAudioEngine({
   // Актуальные ref-снимки
   const useFallbackAudioRef = useRef(false);
   const volumeRef = useRef(volume);
+  const isMutedRef = useRef(isMuted);
   const isPlayingRef = useRef(false);
   const currentTrackIdRef = useRef(null);
   const repeatModeRef = useRef(repeatMode);
@@ -151,13 +164,21 @@ export function useAudioEngine({
 
   useEffect(() => {
     volumeRef.current = volume;
-    if (volume > 0) lastVolumeRef.current = volume;
     try {
       localStorage.setItem(VOLUME_STORAGE_KEY, String(volume));
     } catch {
       // Игнорируем ошибку записи localStorage
     }
   }, [volume]);
+
+  useEffect(() => {
+    isMutedRef.current = isMuted;
+    try {
+      localStorage.setItem(MUTED_STORAGE_KEY, String(isMuted));
+    } catch {
+      // Игнорируем ошибку записи localStorage
+    }
+  }, [isMuted]);
 
   useEffect(() => {
     isPlayingRef.current = isPlaying;
@@ -290,7 +311,7 @@ export function useAudioEngine({
         makeupGain.gain.value = 1.25;
 
         const masterGain = ctx.createGain();
-        masterGain.gain.value = volumeRef.current;
+        masterGain.gain.value = isMutedRef.current ? 0 : volumeRef.current;
 
         source.connect(eqLow);
         eqLow.connect(eqMid);
@@ -313,12 +334,13 @@ export function useAudioEngine({
   }, []);
 
   /**
-   * Применяет громкость с учётом 4-секундного fade-out и мобильного потолка 0.82.
+   * Применяет громкость с учётом состояния isMuted, 4-секундного fade-out и мобильного потолка 0.82.
+   * Пока isMuted === true, звук полностью выключен независимо от положения ползунка volume.
    */
   const applyVolumeWithFade = useCallback(() => {
     const activeAudio = getActiveAudio();
     const baseVolume = Math.max(0, Math.min(1, volumeRef.current));
-    const isMuted = baseVolume === 0;
+    const effectivelyMuted = Boolean(isMutedRef.current) || baseVolume === 0;
     const mobile = isMobileDevice();
 
     let fadeFactor = 1;
@@ -333,7 +355,9 @@ export function useAudioEngine({
       }
     }
 
-    const effectiveVolume = Math.max(0, Math.min(1, baseVolume * fadeFactor));
+    const effectiveVolume = effectivelyMuted
+      ? 0
+      : Math.max(0, Math.min(1, baseVolume * fadeFactor));
     const hardwareVolume = mobile
       ? Math.max(0, Math.min(1, effectiveVolume * MOBILE_MAX_VOLUME_SCALE))
       : effectiveVolume;
@@ -344,18 +368,18 @@ export function useAudioEngine({
       Boolean(masterGainNodeRef.current && audioCtxRef.current);
 
     if (primaryAudioRef.current) {
-      primaryAudioRef.current.muted = isMuted;
+      primaryAudioRef.current.muted = effectivelyMuted;
       primaryAudioRef.current.volume = usingWebAudio ? 1 : hardwareVolume;
     }
 
     if (fallbackAudioRef.current) {
-      fallbackAudioRef.current.muted = isMuted;
+      fallbackAudioRef.current.muted = effectivelyMuted;
       fallbackAudioRef.current.volume = hardwareVolume;
     }
 
     if (usingWebAudio && masterGainNodeRef.current && audioCtxRef.current) {
       masterGainNodeRef.current.gain.setTargetAtTime(
-        isMuted ? 0 : effectiveVolume,
+        effectivelyMuted ? 0 : effectiveVolume,
         audioCtxRef.current.currentTime,
         0.03
       );
@@ -364,20 +388,31 @@ export function useAudioEngine({
 
   useEffect(() => {
     applyVolumeWithFade();
-  }, [volume, useFallbackAudio, authStatus, applyVolumeWithFade]);
+  }, [volume, isMuted, useFallbackAudio, authStatus, applyVolumeWithFade]);
 
+  /**
+   * Изменяет целевой уровень volume (0..1), НЕ снимая при этом режим Mute.
+   */
+  const setVolume = useCallback((nextVolume) => {
+    const clamped = Number.isFinite(nextVolume)
+      ? Math.max(0, Math.min(1, nextVolume))
+      : 0.8;
+    volumeRef.current = clamped;
+    setVolumeState(clamped);
+  }, []);
+
+  /**
+   * Переключает только isMuted, сохраняя текущую позицию ползунка volume нетронутой.
+   */
   const handleToggleMute = useCallback(() => {
-    if (volumeRef.current > 0) {
-      lastVolumeRef.current = volumeRef.current;
-      volumeRef.current = 0;
-      setVolume(0);
-    } else {
-      const restored =
-        lastVolumeRef.current > 0 && lastVolumeRef.current <= 1
-          ? lastVolumeRef.current
-          : 0.7;
-      volumeRef.current = restored;
-      setVolume(restored);
+    const nextMuted = !isMutedRef.current;
+    isMutedRef.current = nextMuted;
+    setIsMutedState(nextMuted);
+
+    // Если звук был на 0 при попытке включить его, поднимаем до комфортных 70%
+    if (!nextMuted && volumeRef.current === 0) {
+      volumeRef.current = 0.7;
+      setVolumeState(0.7);
     }
   }, []);
 
@@ -427,7 +462,6 @@ export function useAudioEngine({
   /**
    * Поочерёдно пробует резервные прямые ссылки Google Drive через <audio src={...}>,
    * а затем (при наличии токена) официальный Google Drive API `alt=media`.
-   * Не показывает навязчивый баннер «Этот приватный файл на Google Диске требует авторизации» в списке треков.
    */
   const tryNextFallbackSource = useCallback(
     async (failedUrl = null) => {
@@ -557,7 +591,7 @@ export function useAudioEngine({
             }
             return;
           } catch {
-            // Токен истёк или доступ запрещён — тихо отмечаем потребность в токене без верхнего баннера
+            // Токен истёк или доступ запрещён
           }
         }
 
@@ -1091,7 +1125,6 @@ export function useAudioEngine({
     if (nextIdx < list.length) {
       playTrack(list[nextIdx]);
     } else {
-      // В режиме repeatMode === "all" (по умолчанию) список автоматически играет по кругу
       playTrack(list[0]);
     }
   }, [visibleTracks, tracks, shuffle, currentTrack, playTrack]);
@@ -1130,7 +1163,14 @@ export function useAudioEngine({
     }
 
     handleNext();
-  }, [currentTrack, getActiveAudio, applyVolumeWithFade, playTrack, onSyncPush, handleNext]);
+  }, [
+    currentTrack,
+    getActiveAudio,
+    applyVolumeWithFade,
+    playTrack,
+    onSyncPush,
+    handleNext,
+  ]);
 
   const handlePrev = useCallback(() => {
     const audio = getActiveAudio();
@@ -1430,7 +1470,7 @@ export function useAudioEngine({
     duration,
     volume,
     setVolume,
-    isMuted: !Number.isFinite(volume) ? false : volume === 0,
+    isMuted,
     shuffle,
     setShuffle,
     repeatMode,

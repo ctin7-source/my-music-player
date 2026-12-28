@@ -1,9 +1,21 @@
 import React, { useRef, useState } from "react";
 import { Volume2, VolumeX } from "lucide-react";
 
-export default function VolumeBar({ volume = 0.8, onChange, onToggleMute }) {
+/**
+ * Вертикальная панель громкости для ПК во всю высоту экрана.
+ * Умный режим Mute:
+ * - При нажатии на кнопку Mute значение volume НЕ сбрасывается в 0 — ползунок и шкала остаются на месте,
+ *   но визуально тускнеют (серый #666666 / opacity-40 вместо #FFCC00);
+ * - Пока isMuted === true, ползунок можно свободно двигать в тишине, меняя целевой уровень громкости;
+ * - При снятии Mute звук сразу включается на установленную ползунком громкость.
+ */
+export default function VolumeBar({
+  volume = 0.8,
+  isMuted = false,
+  onChange,
+  onToggleMute,
+}) {
   const trackRef = useRef(null);
-  const [prevVolume, setPrevVolume] = useState(0.7);
   const [isDragging, setIsDragging] = useState(false);
 
   const safeVolume = Number.isFinite(volume)
@@ -17,8 +29,9 @@ export default function VolumeBar({ volume = 0.8, onChange, onToggleMute }) {
     if (rect.height <= 0) return;
     const ratio = 1 - (clientY - rect.top) / rect.height;
     const clamped = Math.max(0, Math.min(1, ratio));
-    if (clamped > 0) setPrevVolume(clamped);
-    onChange(clamped);
+    if (onChange) {
+      onChange(clamped);
+    }
   };
 
   const handlePointerDown = (e) => {
@@ -46,23 +59,24 @@ export default function VolumeBar({ volume = 0.8, onChange, onToggleMute }) {
   const handleMuteClick = () => {
     if (onToggleMute) {
       onToggleMute();
-      return;
-    }
-    if (safeVolume > 0) {
-      setPrevVolume(safeVolume);
-      onChange(0);
-    } else {
-      onChange(prevVolume > 0 ? prevVolume : 0.7);
     }
   };
 
   const pct = Math.round(safeVolume * 100);
+  const visuallyMuted = Boolean(isMuted);
 
   return (
-    <aside className="hidden md:flex flex-col items-center w-14 bg-[#181818] border-l border-[#2A2A2A] py-4 shrink-0 select-none">
-      <div className="text-[11px] tabular-nums text-[#8A8A8A] mb-3">{pct}</div>
+    <aside className="hidden md:flex flex-col items-center w-14 h-full bg-[#181818] border-l border-[#2A2A2A] py-4 shrink-0 select-none">
+      {/* Текущий выбранный уровень громкости (тускнеет в режиме Mute, но не сбрасывается в 0) */}
+      <div
+        className={`text-[11px] tabular-nums mb-3 transition-colors ${
+          visuallyMuted ? "text-[#666666] opacity-50" : "text-[#8A8A8A]"
+        }`}
+      >
+        {pct}
+      </div>
 
-      {/* Вертикальный ползунок громкости во всю высоту с жёлтым заполнением #FFCC00 */}
+      {/* Вертикальный ползунок громкости: двигается и в режиме Mute, меняя целевой уровень в тишине */}
       <div
         ref={trackRef}
         onPointerDown={handlePointerDown}
@@ -75,14 +89,25 @@ export default function VolumeBar({ volume = 0.8, onChange, onToggleMute }) {
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={pct}
+        title={
+          visuallyMuted
+            ? `Звук выключен (целевой уровень: ${pct}%)`
+            : `Громкость: ${pct}%`
+        }
       >
         <div className="relative w-1.5 h-full bg-[#2A2A2A] rounded-full">
           <div
-            className="absolute bottom-0 left-0 right-0 bg-[#FFCC00] rounded-full"
+            className={`absolute bottom-0 left-0 right-0 rounded-full transition-colors duration-150 ${
+              visuallyMuted ? "bg-[#666666] opacity-40" : "bg-[#FFCC00]"
+            }`}
             style={{ height: `${pct}%` }}
           />
           <div
-            className={`absolute left-1/2 -translate-x-1/2 translate-y-1/2 w-3 h-3 rounded-full bg-[#FFCC00] pointer-events-none transition-transform duration-100 ${
+            className={`absolute left-1/2 -translate-x-1/2 translate-y-1/2 w-3 h-3 rounded-full pointer-events-none transition-all duration-100 ${
+              visuallyMuted
+                ? "bg-[#666666] opacity-60"
+                : "bg-[#FFCC00]"
+            } ${
               isDragging ? "scale-125" : "scale-95 group-hover:scale-110"
             }`}
             style={{ bottom: `${pct}%` }}
@@ -90,18 +115,27 @@ export default function VolumeBar({ volume = 0.8, onChange, onToggleMute }) {
         </div>
       </div>
 
+      {/* Кнопка переключения Mute / Unmute */}
       <button
         type="button"
         onClick={handleMuteClick}
-        aria-label={safeVolume === 0 ? "Включить звук" : "Отключить звук"}
-        title={safeVolume === 0 ? "Вернуть громкость" : "Отключить звук"}
+        aria-label={visuallyMuted ? "Включить звук" : "Отключить звук"}
+        title={
+          visuallyMuted
+            ? `Включить звук (${pct}%)`
+            : "Отключить звук (уровень ползунка сохранится)"
+        }
         className={`mt-3 p-1.5 border transition-colors ${
-          safeVolume === 0
+          visuallyMuted || safeVolume === 0
             ? "text-red-500 border-red-500/50 bg-red-500/10 hover:bg-red-500/20"
             : "border-transparent text-[#FFCC00] hover:text-[#FFD633]"
         }`}
       >
-        {safeVolume === 0 ? <VolumeX size={16} /> : <Volume2 size={16} />}
+        {visuallyMuted || safeVolume === 0 ? (
+          <VolumeX size={16} />
+        ) : (
+          <Volume2 size={16} />
+        )}
       </button>
     </aside>
   );

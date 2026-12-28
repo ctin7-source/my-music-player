@@ -8,8 +8,6 @@ import {
   Repeat,
   Heart,
   Music,
-  Volume2,
-  VolumeX,
   ArrowDownToLine,
   Loader2,
 } from "lucide-react";
@@ -58,7 +56,6 @@ export default function PlayerBar({
   isPlaying,
   currentTime,
   duration,
-  volume = 1,
   shuffle,
   repeatMode = "all",
   accessToken,
@@ -70,7 +67,6 @@ export default function PlayerBar({
   onNext,
   onSeek,
   onSeekCommit,
-  onToggleMute,
   onToggleShuffle,
   onCycleRepeat,
   onToggleLike,
@@ -212,14 +208,12 @@ export default function PlayerBar({
     }
   };
 
-  const volumePercent = Math.round((Number.isFinite(volume) ? volume : 1) * 100);
-  const isMuted = volumePercent === 0;
   const isBarActive = isHoveringBar || isDragging;
   // Кнопка повтора горит жёлтым только при зацикливании одного трека; по умолчанию ('all') — потухшая
   const isRepeatOne = repeatMode === "one";
 
   return (
-    <footer className="w-full max-w-full overflow-hidden box-border bg-[#141414] border-t-2 border-[#FFCC00]/70 px-3 py-2.5 shrink-0 select-none">
+    <footer className="w-full max-w-full overflow-hidden box-border bg-[#141414] border-t border-[#2A2A2A] md:border-t-2 md:border-[#FFCC00]/70 px-3 py-2.5 shrink-0 select-none">
       {/*
         Адаптивная раскладка строго в пределах ширины центральной колонки на ПК (между Sidebar и VolumeBar)
         и на всю ширину экрана на мобильных устройствах (< md):
@@ -229,7 +223,7 @@ export default function PlayerBar({
           3) Симметричный ряд кнопок: [T=] [🔀] [⏮] [Play/Pause по центру] [⏭] [🔁] [❤️]
         • На ПК (md+):
           1) Прогресс-бар строго во всю ширину центральной колонки
-          2) [Обложка/название | Кнопки управления по центру | Громкость, T=, Скачать, Лайк]
+          2) [Обложка/название | Кнопки управления по центру | T=, Скачать, Лайк]
       */}
       <div className="w-full max-w-full min-w-0 grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-y-2 md:gap-x-2 lg:gap-x-3">
         {/* Блок 1: Обложка + название трека и исполнитель */}
@@ -436,27 +430,8 @@ export default function PlayerBar({
           </button>
         </div>
 
-        {/* Блок 4: Правые действия на ПК — компактно в рамках центральной колонки */}
+        {/* Блок 4: Правые действия на ПК — только T=, Скачать и Лайк (громкость управляется в VolumeBar) */}
         <div className="hidden md:flex md:order-4 md:col-start-3 md:row-start-2 items-center gap-1 lg:gap-1.5 justify-end min-w-0 max-w-full shrink-0">
-          <button
-            type="button"
-            onClick={onToggleMute}
-            aria-label={isMuted ? "Включить звук" : "Отключить звук"}
-            title={isMuted ? "Вернуть громкость" : "Отключить звук"}
-            className={`flex items-center gap-1 px-1.5 lg:px-2 py-1.5 border text-xs tabular-nums shrink-0 transition-colors ${
-              isMuted
-                ? "text-red-500 border-red-500/50 bg-red-500/10 hover:bg-red-500/20"
-                : "bg-[#121212] border-[#2A2A2A] text-[#FFFFFF] hover:bg-[#242424]"
-            }`}
-          >
-            {isMuted ? (
-              <VolumeX size={15} strokeWidth={1.75} />
-            ) : (
-              <Volume2 size={15} strokeWidth={1.75} className="text-[#FFCC00]" />
-            )}
-            <span className="hidden lg:inline">{volumePercent}%</span>
-          </button>
-
           <button
             type="button"
             onClick={onToggleLyrics}

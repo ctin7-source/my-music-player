@@ -30,6 +30,11 @@ const OFFLINE_TRACKS_KEY = "offline_cached_tracks_v1";
 const OFFLINE_LIKES_KEY = "offline_cached_likes_v1";
 const OFFLINE_USERS_KEY = "offline_cached_users_v1";
 
+// Ключи запоминания последних выбранных подвкладок и общей открытой вкладки
+const LAST_CLOUD_TAB_KEY = "last_cloud_tab";
+const LAST_YANDEX_TAB_KEY = "last_yandex_tab";
+const LAST_ACTIVE_VIEW_KEY = "last_active_view";
+
 function normalizeEmail(email) {
   return (email || "").trim().toLowerCase();
 }
@@ -40,6 +45,79 @@ function isValidEmail(email) {
 
 function normalizeSource(source) {
   return (source || "").trim().toLowerCase();
+}
+
+function isCloudViewType(type) {
+  return type === "my" || type === "liked";
+}
+
+function isYandexViewType(type) {
+  return type === "yandex_wave" || type === "yandex_likes";
+}
+
+function readLastCloudTab() {
+  try {
+    const saved = localStorage.getItem(LAST_CLOUD_TAB_KEY);
+    return saved === "liked" ? "liked" : "my";
+  } catch {
+    return "my";
+  }
+}
+
+function readLastYandexTab() {
+  try {
+    const saved = localStorage.getItem(LAST_YANDEX_TAB_KEY);
+    return saved === "yandex_likes" ? "yandex_likes" : "yandex_wave";
+  } catch {
+    return "yandex_wave";
+  }
+}
+
+function readLastActiveView() {
+  try {
+    const raw = localStorage.getItem(LAST_ACTIVE_VIEW_KEY);
+    if (!raw) return { type: readLastCloudTab() };
+    const parsed = JSON.parse(raw);
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      ["my", "liked", "yandex_wave", "yandex_likes", "deleted"].includes(
+        parsed.type
+      )
+    ) {
+      return { type: parsed.type };
+    }
+    if (
+      parsed &&
+      parsed.type === "friend" &&
+      typeof parsed.email === "string" &&
+      parsed.email.trim()
+    ) {
+      const email = normalizeEmail(parsed.email);
+      return {
+        type: "friend",
+        email,
+        name: (parsed.name || "").trim() || email,
+      };
+    }
+  } catch {
+    // Игнорируем повреждённое значение в localStorage
+  }
+  return { type: readLastCloudTab() };
+}
+
+function persistActiveView(view) {
+  if (!view || typeof view !== "object" || !view.type) return;
+  try {
+    localStorage.setItem(LAST_ACTIVE_VIEW_KEY, JSON.stringify(view));
+    if (isCloudViewType(view.type)) {
+      localStorage.setItem(LAST_CLOUD_TAB_KEY, view.type);
+    } else if (isYandexViewType(view.type)) {
+      localStorage.setItem(LAST_YANDEX_TAB_KEY, view.type);
+    }
+  } catch {
+    // Игнорируем ошибку записи localStorage
+  }
 }
 
 function getUserDisplayName(userRow) {
@@ -102,7 +180,7 @@ export default function App() {
   const [needsDriveReauth, setNeedsDriveReauth] = useState(false);
   const [isReauthingDrive, setIsReauthingDrive] = useState(false);
 
-  // Библиотека, навигация и UI-состояния
+  // Библиотека, навигация (с восстановлением последней открытой вкладки) и UI-состояния
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [rawTracks, setRawTracks] = useState(() =>
     readJsonFromStorage(OFFLINE_TRACKS_KEY, [])
@@ -111,7 +189,8 @@ export default function App() {
     () => new Set(readJsonFromStorage(OFFLINE_LIKES_KEY, []))
   );
   const [useUserLikesTable, setUseUserLikesTable] = useState(true);
-  const [activeView, setActiveView] = useState({ type: "my" });
+  const [activeView, setActiveView] = useState(() => readLastActiveView());
+  const activeViewRef = useRef(activeView);
   const [isLyricsOpen, setIsLyricsOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [statusMessage, setStatusMessage] = useState("");
@@ -132,6 +211,10 @@ export default function App() {
   const [savingWaveIds, setSavingWaveIds] = useState(() => new Set());
   const wavePollTimerRef = useRef(null);
   const waveBaselineCountRef = useRef(0);
+
+  useEffect(() => {
+    activeViewRef.current = activeView;
+  }, [activeView]);
 
   const resolveOwnerEmail = useCallback(() => {
     const candidate = currentUserEmail || getSavedSession().userEmail || "";
@@ -208,7 +291,14 @@ export default function App() {
       );
     }
     return myTracks;
-  }, [activeView, myTracks, likedTracks, yandexWaveTracks, yandexLikesTracks, tracks]);
+  }, [
+    activeView,
+    myTracks,
+    likedTracks,
+    yandexWaveTracks,
+    yandexLikesTracks,
+    tracks,
+  ]);
 
   const sectionMeta = useMemo(() => {
     if (activeView.type === "friend") {
@@ -252,6 +342,21 @@ export default function App() {
     };
   }, [activeView]);
 
+  // Применение активной категории/подвкладки, пришедшей по синхронизации с другого устройства
+  const handleApplyRemoteActiveView = useCallback((remoteView) => {
+    if (!remoteView || !remoteView.type) return;
+    setActiveView((prev) => {
+      if (
+        prev?.type === remoteView.type &&
+        (prev?.email || "") === (remoteView.email || "")
+      ) {
+        return prev;
+      }
+      return remoteView;
+    });
+    persistActiveView(remoteView);
+  }, []);
+
   // Связка модульных хуков: аудиодвижок <-> синхронизация между устройствами
   const syncPushRef = useRef(() => {});
 
@@ -271,6 +376,8 @@ export default function App() {
     authStatus,
     ownerEmail,
     rawTracks,
+    activeView,
+    onApplyRemoteActiveView: handleApplyRemoteActiveView,
     currentTrackId: audio.currentTrackId,
     isPlaying: audio.isPlaying,
     loadedTrackIdRef: audio.loadedTrackIdRef,
@@ -607,9 +714,29 @@ export default function App() {
     setAuthStatus("unauthenticated");
   };
 
+  /**
+   * Переключение раздела / подвкладки с запоминанием последней выбранной подвкладки
+   * для каждой категории (last_cloud_tab, last_yandex_tab, last_active_view)
+   * и мгновенной отправкой activeView в playback_state для синхронизации устройств.
+   */
   const handleSelectView = useCallback((view) => {
-    setActiveView(view);
+    if (!view || !view.type) return;
+    const prevType = activeViewRef.current?.type;
+    let resolvedView = view;
+
+    // При переходе в «Облачный диск» из другой категории открываем последнюю подвкладку Диска
+    if (isCloudViewType(view.type) && !isCloudViewType(prevType)) {
+      resolvedView = { type: readLastCloudTab() };
+    }
+    // При переходе в «ЯНДЕКС» из другой категории открываем последнюю подвкладку Яндекса
+    else if (isYandexViewType(view.type) && !isYandexViewType(prevType)) {
+      resolvedView = { type: readLastYandexTab() };
+    }
+
+    setActiveView(resolvedView);
+    persistActiveView(resolvedView);
     setIsMobileMenuOpen(false);
+    syncPushRef.current({ activeView: resolvedView });
   }, []);
 
   const handleRefreshWave = useCallback(async () => {
@@ -702,6 +829,79 @@ export default function App() {
       });
     }
   }, []);
+
+  /**
+   * Копирование трека из библиотеки друга в личную библиотеку пользователя.
+   * Принудительно устанавливает source: 'youtube' и is_liked: false,
+   * чтобы любой трек, добавленный от друга, всегда попадал в «Облачный диск → Мои треки».
+   */
+  const handleAddFriendTrack = useCallback(
+    async (track) => {
+      const email = resolveOwnerEmail();
+      if (!track || !email) return null;
+
+      // Проверяем, нет ли уже такого же трека в библиотеке текущего пользователя
+      const alreadyOwned = rawTracks.some(
+        (t) =>
+          normalizeEmail(t.owner_email) === email &&
+          ((track.drive_audio_id && t.drive_audio_id === track.drive_audio_id) ||
+            (track.youtube_id && t.youtube_id === track.youtube_id))
+      );
+
+      if (alreadyOwned) {
+        setStatusMessage("Этот трек уже есть в «Облачном диске → Мои треки».");
+        setTimeout(() => setStatusMessage(""), 3000);
+        return null;
+      }
+
+      setStatusMessage("");
+      try {
+        const insertPayload = {
+          owner_email: email,
+          title: track.title || "Без названия",
+          artist: track.artist || "Неизвестный исполнитель",
+          drive_audio_id: track.drive_audio_id || null,
+          drive_cover_id: track.drive_cover_id || null,
+          audio_url: track.audio_url || null,
+          youtube_id: track.youtube_id || null,
+          yandex_track_id: track.yandex_track_id || null,
+          duration: track.duration || null,
+          lyrics: track.lyrics || null,
+          source: "youtube",
+          is_liked: false,
+        };
+
+        const { data, error } = await supabase
+          .from("tracks")
+          .insert(insertPayload)
+          .select()
+          .single();
+
+        if (error) throw new Error(error.message);
+
+        if (data) {
+          setRawTracks((prev) => {
+            const updated = [data, ...prev];
+            writeJsonToStorage(OFFLINE_TRACKS_KEY, updated);
+            return updated;
+          });
+          setStatusMessage(`«${data.title}» добавлен в «Облачный диск → Мои треки».`);
+          setTimeout(() => setStatusMessage(""), 3000);
+        }
+
+        return data || null;
+      } catch (err) {
+        setStatusMessage(
+          "Не удалось добавить трек от друга: " + (err?.message || String(err))
+        );
+        return null;
+      }
+    },
+    [resolveOwnerEmail, rawTracks]
+  );
+
+  // Алиас для совместимости с вызовами handleCopyFriendTrack
+  const handleCopyFriendTrack = handleAddFriendTrack;
 
   /**
    * Скачивание трека на устройство через авторизованный Google Drive API (downloadAndCacheTrack)
@@ -1016,7 +1216,8 @@ export default function App() {
         isSyncingNow={sync.isSyncingNow}
         onToggleSyncEnabled={sync.handleToggleSyncEnabled}
         onSyncNow={sync.handleSyncNow}
-        volume={audio.volume}
+        volume={audio.isMuted ? 0 : audio.volume}
+        isMuted={audio.isMuted}
         onToggleMute={audio.handleToggleMute}
         isMobileOpen={isMobileMenuOpen}
         onCloseMobile={() => setIsMobileMenuOpen(false)}
@@ -1045,6 +1246,8 @@ export default function App() {
           waveStatusText={waveStatusText}
           onRefreshWave={handleRefreshWave}
           onSaveWaveTrack={handleSaveWaveTrack}
+          onAddFriendTrack={handleAddFriendTrack}
+          onCopyFriendTrack={handleCopyFriendTrack}
           isDeletedView={activeView.type === "deleted"}
           ignoredTracks={ignoredTracks}
           isLoadingIgnored={isLoadingIgnored}
@@ -1066,7 +1269,6 @@ export default function App() {
           isPlaying={audio.isPlaying}
           currentTime={audio.currentTime}
           duration={audio.duration}
-          volume={audio.volume}
           shuffle={audio.shuffle}
           repeatMode={audio.repeatMode}
           accessToken={accessToken}
@@ -1080,7 +1282,6 @@ export default function App() {
           onNext={audio.handleNext}
           onSeek={audio.handleSeek}
           onSeekCommit={audio.handleSeekCommit}
-          onToggleMute={audio.handleToggleMute}
           onToggleShuffle={() => audio.setShuffle((s) => !s)}
           onCycleRepeat={audio.cycleRepeat}
           onToggleLike={handleToggleLike}
@@ -1092,6 +1293,7 @@ export default function App() {
       {/* Правая вертикальная полоса громкости на всю высоту окна (только ПК) */}
       <VolumeBar
         volume={audio.volume}
+        isMuted={audio.isMuted}
         onChange={audio.setVolume}
         onToggleMute={audio.handleToggleMute}
       />

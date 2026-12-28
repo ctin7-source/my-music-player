@@ -5,6 +5,13 @@ const SYNC_PLAYING_INTERVAL_MS = 3000;
 const SYNC_POLL_PAUSED_INTERVAL_MS = 5000;
 const SYNC_ENABLED_STORAGE_KEY = "player_sync_enabled";
 const DEVICE_ID_SESSION_KEY = "player_device_id";
+const SIMPLE_VIEW_TYPES = new Set([
+  "my",
+  "liked",
+  "yandex_wave",
+  "yandex_likes",
+  "deleted",
+]);
 
 function getOrCreateDeviceId() {
   try {
@@ -32,15 +39,89 @@ function readSavedSyncEnabled() {
 }
 
 /**
- * Хук синхронизации позиции воспроизведения между устройствами (точность YouTube):
+ * Сериализует объект activeView в компактную JSON-строку для колонки active_view в playback_state.
+ */
+function serializeActiveView(view) {
+  if (!view || typeof view !== "object" || !view.type) return null;
+  if (SIMPLE_VIEW_TYPES.has(view.type)) {
+    return JSON.stringify({ type: view.type });
+  }
+  if (view.type === "friend" && typeof view.email === "string" && view.email.trim()) {
+    return JSON.stringify({
+      type: "friend",
+      email: view.email.trim().toLowerCase(),
+      name: (view.name || "").trim() || view.email.trim().toLowerCase(),
+    });
+  }
+  return null;
+}
+
+/**
+ * Восстанавливает объект activeView из значения колонки active_view (поддерживает TEXT и JSONB).
+ */
+function parseActiveView(raw) {
+  if (!raw) return null;
+  let candidate = raw;
+
+  if (typeof candidate === "string") {
+    const trimmed = candidate.trim();
+    if (!trimmed) return null;
+    if (SIMPLE_VIEW_TYPES.has(trimmed)) {
+      return { type: trimmed };
+    }
+    try {
+      candidate = JSON.parse(trimmed);
+      if (typeof candidate === "string") {
+        candidate = JSON.parse(candidate);
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  if (!candidate || typeof candidate !== "object") return null;
+  if (SIMPLE_VIEW_TYPES.has(candidate.type)) {
+    return { type: candidate.type };
+  }
+  if (
+    candidate.type === "friend" &&
+    typeof candidate.email === "string" &&
+    candidate.email.trim()
+  ) {
+    const email = candidate.email.trim().toLowerCase();
+    return {
+      type: "friend",
+      email,
+      name: (candidate.name || "").trim() || email,
+    };
+  }
+  return null;
+}
+
+function isMissingActiveViewColumnError(error) {
+  if (!error) return false;
+  const msg = String(error.message || "").toLowerCase();
+  const code = String(error.code || "");
+  return (
+    msg.includes("active_view") ||
+    code === "PGRST204" ||
+    code === "42703"
+  );
+}
+
+/**
+ * Хук синхронизации позиции воспроизведения и активной вкладки между устройствами (точность YouTube):
  * - Supabase Realtime + резервный опрос каждые 5 сек на паузе;
- * - мгновенный upsert при паузе, перемотке, visibilitychange / pagehide и каждые 3 сек при игре;
+ * - мгновенный upsert при паузе, перемотке, смене вкладки, visibilitychange / pagehide и каждые 3 сек при игре;
+ * - синхронизация activeView (категории и подвкладки) между ПК и телефоном;
  * - переключатель «⇄ Синхронизация» с сохранением в localStorage (player_sync_enabled).
  */
 export function usePlaybackSync({
   authStatus,
   ownerEmail,
   rawTracks,
+  activeView,
+  onApplyRemoteActiveView,
   currentTrackId,
   isPlaying,
   loadedTrackIdRef,
@@ -56,9 +137,12 @@ export function usePlaybackSync({
   const syncEnabledRef = useRef(syncEnabled);
   const ownerEmailRef = useRef(ownerEmail);
   const rawTracksRef = useRef(rawTracks);
+  const activeViewRef = useRef(activeView);
   const currentTrackIdRef = useRef(currentTrackId);
   const isPlayingRef = useRef(isPlaying);
 
+  // Автоматическая защита: если колонка active_view ещё не добавлена в БД, синхронизация трека продолжит работать
+  const supportsActiveViewColumnRef = useRef(true);
   const lastRemoteAppliedKeyRef = useRef("");
   const initialSyncDoneRef = useRef(false);
 
@@ -80,6 +164,10 @@ export function usePlaybackSync({
   }, [rawTracks]);
 
   useEffect(() => {
+    activeViewRef.current = activeView;
+  }, [activeView]);
+
+  useEffect(() => {
     currentTrackIdRef.current = currentTrackId;
   }, [currentTrackId]);
 
@@ -88,13 +176,14 @@ export function usePlaybackSync({
   }, [isPlaying]);
 
   /**
-   * Отправляет текущую позицию и статус воспроизведения в таблицу playback_state.
+   * Отправляет текущую позицию, статус воспроизведения и открытую вкладку activeView в playback_state.
    */
   const pushPlaybackState = useCallback(
     async ({
       trackId,
       positionSec,
       playing,
+      activeView: explicitActiveView,
       useKeepalive = false,
     } = {}) => {
       if (!syncEnabledRef.current) return;
@@ -103,7 +192,33 @@ export function usePlaybackSync({
 
       const resolvedTrackId =
         trackId !== undefined ? trackId : currentTrackIdRef.current;
-      if (!resolvedTrackId) return;
+      const resolvedView =
+        explicitActiveView !== undefined
+          ? explicitActiveView
+          : activeViewRef.current;
+      const serializedView = serializeActiveView(resolvedView);
+
+      // Если трек ещё не выбран, но переключилась вкладка — обновляем только active_view (не затирая track_id)
+      if (!resolvedTrackId) {
+        if (!serializedView || !supportsActiveViewColumnRef.current) return;
+        try {
+          const { error } = await supabase
+            .from("playback_state")
+            .update({
+              active_view: serializedView,
+              device_id: deviceIdRef.current,
+              updated_at: new Date().toISOString(),
+            })
+            .eq("owner_email", email);
+
+          if (error && isMissingActiveViewColumnError(error)) {
+            supportsActiveViewColumnRef.current = false;
+          }
+        } catch {
+          // Игнорируем сетевую ошибку при фоновом обновлении вкладки
+        }
+        return;
+      }
 
       const activeAudio = getActiveAudio();
       const rawPos =
@@ -116,7 +231,7 @@ export function usePlaybackSync({
       const safePlaying =
         playing !== undefined ? Boolean(playing) : isPlayingRef.current;
 
-      const payload = {
+      const basePayload = {
         owner_email: email,
         track_id: String(resolvedTrackId),
         position_sec: safePos,
@@ -124,6 +239,11 @@ export function usePlaybackSync({
         device_id: deviceIdRef.current,
         updated_at: new Date().toISOString(),
       };
+
+      const payload =
+        supportsActiveViewColumnRef.current && serializedView
+          ? { ...basePayload, active_view: serializedView }
+          : basePayload;
 
       // При сворачивании/закрытии вкладки используем fetch с keepalive: true
       if (
@@ -157,6 +277,17 @@ export function usePlaybackSync({
           .upsert(payload, { onConflict: "owner_email" });
 
         if (error) {
+          // Если в таблице ещё нет колонки active_view — повторяем запись без неё, чтобы не терять синхронизацию позиции
+          if (
+            supportsActiveViewColumnRef.current &&
+            isMissingActiveViewColumnError(error)
+          ) {
+            supportsActiveViewColumnRef.current = false;
+            await supabase
+              .from("playback_state")
+              .upsert(basePayload, { onConflict: "owner_email" });
+            return;
+          }
           console.error("Ошибка записи playback_state в Supabase:", error);
         }
       } catch (err) {
@@ -168,27 +299,39 @@ export function usePlaybackSync({
 
   /**
    * Применяет состояние playback_state с другого устройства:
+   * - подтягивает открытую категорию/подвкладку activeView;
    * - обновляет currentTime до точной секунды, даже если тот же track_id уже открыт;
    * - при смене track_id сбрасывает оба <audio> и подгружает новый трек на паузе.
    */
   const applyRemotePlaybackState = useCallback(
     (row, { force = false } = {}) => {
-      if (!syncEnabledRef.current || !row || !row.track_id) return;
+      if (!syncEnabledRef.current || !row) return;
       if (!force && row.device_id === deviceIdRef.current) return;
       if (!force && isPlayingRef.current) return;
 
-      const remoteTrackId = String(row.track_id);
+      const remoteTrackId = row.track_id ? String(row.track_id) : "";
       const remotePos = Number(row.position_sec) || 0;
-      const remoteKey = `${remoteTrackId}:${Math.round(remotePos * 2)}:${row.updated_at || ""}`;
+      const remoteView = parseActiveView(row.active_view);
+      const serializedRemoteView = serializeActiveView(remoteView) || "";
 
+      if (!remoteTrackId && !remoteView) return;
+
+      const remoteKey = `${remoteTrackId}:${Math.round(remotePos * 2)}:${serializedRemoteView}:${row.updated_at || ""}`;
       if (!force && remoteKey === lastRemoteAppliedKeyRef.current) return;
+
+      lastRemoteAppliedKeyRef.current = remoteKey;
+
+      // Синхронизируем открытую категорию и подвкладку
+      if (remoteView && onApplyRemoteActiveView) {
+        onApplyRemoteActiveView(remoteView);
+      }
+
+      if (!remoteTrackId) return;
 
       const targetTrack = rawTracksRef.current.find(
         (t) => String(t.id) === remoteTrackId
       );
       if (!targetTrack) return;
-
-      lastRemoteAppliedKeyRef.current = remoteKey;
 
       if (
         String(currentTrackIdRef.current) === remoteTrackId &&
@@ -202,6 +345,7 @@ export function usePlaybackSync({
       loadRemoteTrackPaused(targetTrack, remotePos);
     },
     [
+      onApplyRemoteActiveView,
       loadedTrackIdRef,
       currentSourceUrlRef,
       applyRemotePositionToCurrent,
@@ -244,6 +388,7 @@ export function usePlaybackSync({
         await pushPlaybackState({
           trackId: currentTrackIdRef.current,
           playing: true,
+          activeView: activeViewRef.current,
         });
       } else {
         await pullRemotePlaybackState({ force: true });
@@ -258,7 +403,7 @@ export function usePlaybackSync({
     lastRemoteAppliedKeyRef.current = "";
   }, []);
 
-  // Первичное чтение позиции при открытии плеера
+  // Первичное чтение позиции и активной вкладки при открытии плеера
   useEffect(() => {
     if (
       authStatus !== "allowed" ||
@@ -274,7 +419,13 @@ export function usePlaybackSync({
     if (!isPlayingRef.current && !currentTrackIdRef.current) {
       pullRemotePlaybackState({ force: true });
     }
-  }, [authStatus, syncEnabled, ownerEmail, rawTracks.length, pullRemotePlaybackState]);
+  }, [
+    authStatus,
+    syncEnabled,
+    ownerEmail,
+    rawTracks.length,
+    pullRemotePlaybackState,
+  ]);
 
   // Подписка Supabase Realtime на playback_state
   useEffect(() => {
@@ -303,7 +454,7 @@ export function usePlaybackSync({
     };
   }, [authStatus, syncEnabled, ownerEmail, applyRemotePlaybackState]);
 
-  // Отправка позиции каждые 3 сек при игре и фоновый опрос каждые 5 сек на паузе
+  // Отправка позиции и вкладки каждые 3 сек при игре и фоновый опрос каждые 5 сек на паузе
   useEffect(() => {
     if (authStatus !== "allowed" || !syncEnabled || !ownerEmail) return;
 
