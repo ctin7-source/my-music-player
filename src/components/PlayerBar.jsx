@@ -8,7 +8,6 @@ import {
   Repeat,
   Repeat1,
   Heart,
-  FileText,
   Music,
   Volume2,
   VolumeX,
@@ -16,6 +15,34 @@ import {
   Loader2,
 } from "lucide-react";
 import { getCoverObjectUrl } from "../lib/mediaCache";
+
+/**
+ * Кастомная SVG-иконка караоке-текста в стиле Яндекс Музыки (буква T слева и три горизонтальные строки справа от ножки).
+ */
+function KaraokeLyricsIcon({ size = 17, className = "" }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden="true"
+    >
+      {/* Буква T слева */}
+      <line x1="3" y1="6" x2="13" y2="6" />
+      <line x1="8" y1="6" x2="8" y2="18" />
+      {/* Три горизонтальные полоски текста справа от ножки T */}
+      <line x1="13" y1="10" x2="21" y2="10" />
+      <line x1="13" y1="14" x2="21" y2="14" />
+      <line x1="13" y1="18" x2="21" y2="18" />
+    </svg>
+  );
+}
 
 /**
  * Форматирует секунды в строку вида m:ss.
@@ -295,7 +322,7 @@ export default function PlayerBar({
         </div>
 
         {/* Блок 3: Кнопки управления воспроизведением (на мобильном — самый нижний ряд; на ПК — по центру) */}
-        <div className="order-3 md:order-3 md:col-start-2 md:row-start-2 flex items-center justify-center gap-3 md:gap-2.5 pt-0.5 md:pt-0 shrink-0">
+        <div className="order-3 md:order-3 md:col-start-2 md:row-start-2 flex items-center justify-center gap-2.5 sm:gap-3 md:gap-2.5 pt-0.5 md:pt-0 shrink-0">
           <button
             type="button"
             onClick={onToggleShuffle}
@@ -362,6 +389,22 @@ export default function PlayerBar({
               <Repeat size={16} strokeWidth={1.75} />
             )}
           </button>
+
+          {/* Кнопка караоке-текста (T=) на мобильном — сразу справа после кнопки повтора */}
+          <button
+            type="button"
+            onClick={onToggleLyrics}
+            disabled={!track}
+            aria-label="Текст песни"
+            title="Открыть караоке / текст песни"
+            className={`md:hidden p-2 transition-colors disabled:opacity-40 ${
+              isLyricsOpen
+                ? "text-[#FFCC00]"
+                : "text-[#8A8A8A] hover:text-[#FFFFFF]"
+            }`}
+          >
+            <KaraokeLyricsIcon size={17} />
+          </button>
         </div>
 
         {/* Блок 4: Правые действия — отображаются ТОЛЬКО на ПК (на телефоне скрыты для ширины названия) */}
@@ -390,13 +433,14 @@ export default function PlayerBar({
             onClick={onToggleLyrics}
             disabled={!track}
             aria-label="Текст песни"
+            title="Открыть караоке / текст песни"
             className={`p-2 transition-colors disabled:opacity-40 ${
               isLyricsOpen
                 ? "text-[#FFCC00] bg-[#2A2A2A]"
                 : "text-[#8A8A8A] hover:text-[#FFFFFF]"
             }`}
           >
-            <FileText size={16} strokeWidth={1.75} />
+            <KaraokeLyricsIcon size={17} />
           </button>
 
           <button

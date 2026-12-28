@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  fetchDirectDriveAudioBlob,
-  getAudioObjectUrl,
   getCachedAudio,
   getCoverObjectUrl,
   getDirectDriveAudioUrls,
 } from "../lib/mediaCache";
+import { detectAudioMimeType, fetchDriveFileBuffer } from "../lib/googleDrive";
 import { cleanTrackMetadata } from "../lib/lyrics";
 
 const FADE_OUT_SECONDS = 4;
@@ -420,27 +419,8 @@ export function useAudioEngine({
   );
 
   /**
-   * Фоново сохраняет прямой поток в локальный Blob URL (если CORS позволяет),
-   * чтобы убрать обрывы HTTP Range-запросов на мобильном.
-   */
-  const prefetchDirectToBlobCache = useCallback(
-    async (track, requestId) => {
-      if (!track?.drive_audio_id) return;
-      const trackKey = String(track.id);
-      if (blobUrlCacheRef.current.has(trackKey)) return;
-
-      const direct = await fetchDirectDriveAudioBlob(track.drive_audio_id);
-      if (!direct || requestId !== playRequestIdRef.current) return;
-
-      const blobUrl = URL.createObjectURL(direct.blob);
-      setCachedBlobUrl(trackKey, blobUrl);
-    },
-    [setCachedBlobUrl]
-  );
-
-  /**
-   * Поочерёдно пробует резервные прямые ссылки Google Drive при ошибке загрузки,
-   * НЕ выставляя текст ошибки на промежуточных попытках.
+   * Поочерёдно пробует резервные прямые ссылки Google Drive через тег <audio src={...}>
+   * (без фоновых CORS fetch-запросов) и НЕ выставляет текст ошибки на промежуточных попытках.
    * Ошибка записывается только когда ВСЕ доступные ссылки (включая OAuth-резерв) исчерпаны.
    */
   const tryNextFallbackSource = useCallback(
@@ -512,20 +492,20 @@ export function useAudioEngine({
             tryNextFallbackSource(nextUrl);
           }
         }
-        return;
-      }
-
-      // 2. Все прямые ссылки исчерпаны: проверяем OAuth (только если токен уже есть, без фонового popup!)
+      // 2. Все прямые ссылки исчерпаны: проверяем OAuth (только если токен уже есть, без фонового popup и без CORS fetch к drive.google.com)
       if (!queue.triedOAuth && queue.track.drive_audio_id) {
         queue.triedOAuth = true;
         const existingToken = accessTokenRef.current;
 
         if (existingToken) {
           try {
-            const blobUrl = await getAudioObjectUrl(
-              String(queue.track.id),
+            const { buffer, contentType } = await fetchDriveFileBuffer(
               queue.track.drive_audio_id,
               existingToken
+            );
+            const mimeType = detectAudioMimeType(buffer, contentType);
+            const blobUrl = URL.createObjectURL(
+              new Blob([buffer], { type: mimeType })
             );
             if (queue.requestId !== playRequestIdRef.current) {
               revokeIfNotCached(blobUrl);
@@ -901,10 +881,6 @@ export function useAudioEngine({
             playing: true,
           });
         }
-
-        if (!plan.url.startsWith("blob:")) {
-          prefetchDirectToBlobCache(track, requestId);
-        }
       } catch (err) {
         if (requestId !== playRequestIdRef.current) return;
         if (err?.name === "AbortError") return;
@@ -945,7 +921,6 @@ export function useAudioEngine({
       resolveInitialPlaybackPlan,
       ensureDesktopAudioGraph,
       applyVolumeWithFade,
-      prefetchDirectToBlobCache,
       tryNextFallbackSource,
     ]
   );

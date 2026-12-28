@@ -1,5 +1,21 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Minimize2, Pencil, Check, X, Search } from "lucide-react";
+import {
+  Minimize2,
+  ChevronDown,
+  Pencil,
+  Check,
+  X,
+  Search,
+  Play,
+  Pause,
+  SkipBack,
+  SkipForward,
+  Shuffle,
+  Repeat,
+  Repeat1,
+  Heart,
+  Music,
+} from "lucide-react";
 import {
   cleanTrackMetadata,
   fetchAndSaveLyrics,
@@ -7,6 +23,7 @@ import {
   parseLrc,
   saveTrackLyrics,
 } from "../lib/lyrics";
+import { getCoverObjectUrl } from "../lib/mediaCache";
 
 const MANUAL_SCROLL_PAUSE_MS = 4000;
 const SCROLL_ANIMATION_DURATION_MS = 450;
@@ -72,6 +89,24 @@ function formatOffsetLabel(offsetSec) {
   const clean = roundOffset(offsetSec);
   const sign = clean > 0 ? "+" : "";
   return `${sign}${clean.toFixed(1)}с`;
+}
+
+/**
+ * Форматирует секунды в строку вида m:ss для десктопной полосы перемотки.
+ */
+function formatTime(sec) {
+  if (!Number.isFinite(sec) || sec < 0) return "0:00";
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${m}:${s < 10 ? "0" : ""}${s}`;
+}
+
+/**
+ * Проверяет, относится ли трек к YouTube (для обрезки чёрных полос 4:3 через scale-[1.35]).
+ */
+function isYouTubeSource(source) {
+  const normalized = (source || "").trim().toLowerCase();
+  return !normalized || normalized === "youtube";
 }
 
 /**
@@ -297,12 +332,24 @@ export default function LyricsView({
   isPlaying = false,
   track,
   currentTime,
+  duration = 0,
+  accessToken = null,
+  shuffle = false,
+  repeatMode = "off",
+  onTogglePlay,
+  onPrev,
+  onNext,
   onSeek,
+  onSeekCommit,
+  onToggleShuffle,
+  onCycleRepeat,
+  onToggleLike,
   onClose,
   onLyricsLoaded,
 }) {
   const [loading, setLoading] = useState(false);
   const [rawLyrics, setRawLyrics] = useState(track?.lyrics || null);
+  const [coverUrl, setCoverUrl] = useState(null);
   const [isEditing, setIsEditing] = useState(false);
   const [draftText, setDraftText] = useState("");
   const [isSaving, setIsSaving] = useState(false);
@@ -313,6 +360,8 @@ export default function LyricsView({
   const [activeIndex, setActiveIndex] = useState(-1);
   const [breakState, setBreakState] = useState(EMPTY_BREAK_STATE);
   const [isManualScrollPaused, setIsManualScrollPaused] = useState(false);
+  const [isHoveringDeskBar, setIsHoveringDeskBar] = useState(false);
+  const [isDraggingDeskBar, setIsDraggingDeskBar] = useState(false);
 
   const scrollContainerRef = useRef(null);
   const lineRefs = useRef([]);
@@ -325,6 +374,136 @@ export default function LyricsView({
   const offsetSecRef = useRef(offsetSec);
   const userScrollPauseUntilRef = useRef(0);
   const userScrollTimerRef = useRef(null);
+
+  // Refs для плавной 60 FPS полосы прогресса в левой десктопной колонке
+  const deskBarTrackRef = useRef(null);
+  const deskFillRef = useRef(null);
+  const deskThumbRef = useRef(null);
+  const deskTimeTextRef = useRef(null);
+  const isDraggingDeskBarRef = useRef(false);
+  const lastDeskDragTimeRef = useRef(null);
+
+  // Загрузка обложки трека для десктопного полноэкранного караоке
+  useEffect(() => {
+    let active = true;
+    setCoverUrl(null);
+    if (track?.drive_cover_id) {
+      getCoverObjectUrl(track.drive_cover_id, accessToken).then((url) => {
+        if (active && url) setCoverUrl(url);
+      });
+    }
+    return () => {
+      active = false;
+    };
+  }, [track?.drive_cover_id, accessToken]);
+
+  // Прямое обновление DOM десктопной полосы перемотки без лишних перерисовок React
+  const paintDeskProgress = useCallback((time, dur) => {
+    const safeDur = Number.isFinite(dur) && dur > 0 ? dur : 0;
+    const safeTime = Number.isFinite(time) && time >= 0 ? time : 0;
+    const pct =
+      safeDur > 0 ? Math.max(0, Math.min(100, (safeTime / safeDur) * 100)) : 0;
+
+    if (deskFillRef.current) {
+      deskFillRef.current.style.width = `${pct}%`;
+    }
+    if (deskThumbRef.current) {
+      deskThumbRef.current.style.left = `${pct}%`;
+    }
+    if (deskTimeTextRef.current) {
+      deskTimeTextRef.current.textContent = formatTime(safeTime);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isDraggingDeskBarRef.current) {
+      paintDeskProgress(currentTime, duration);
+    }
+  }, [currentTime, duration, track?.id, paintDeskProgress]);
+
+  // 60 FPS обновление полосы перемотки на десктопе во время воспроизведения
+  useEffect(() => {
+    if (!isPlaying) return;
+    let rafId = 0;
+
+    const tick = () => {
+      const audio = audioRef?.current;
+      if (audio && !isDraggingDeskBarRef.current) {
+        const dur =
+          Number.isFinite(audio.duration) && audio.duration > 0
+            ? audio.duration
+            : duration;
+        paintDeskProgress(audio.currentTime, dur);
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [isPlaying, audioRef, duration, paintDeskProgress]);
+
+  const computeDeskTimeFromClientX = useCallback(
+    (clientX) => {
+      const el = deskBarTrackRef.current;
+      const audio = audioRef?.current;
+      const dur =
+        audio && Number.isFinite(audio.duration) && audio.duration > 0
+          ? audio.duration
+          : duration;
+      if (!el || !Number.isFinite(dur) || dur <= 0) return null;
+
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0) return null;
+      const ratio = Math.max(
+        0,
+        Math.min(1, (clientX - rect.left) / rect.width)
+      );
+      return { time: ratio * dur, dur };
+    },
+    [audioRef, duration]
+  );
+
+  const handleDeskBarPointerDown = (e) => {
+    if (!track) return;
+    const calc = computeDeskTimeFromClientX(e.clientX);
+    if (!calc) return;
+
+    e.preventDefault();
+    if (e.currentTarget.setPointerCapture) {
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Игнорируем, если указатель не поддерживает capture
+      }
+    }
+
+    isDraggingDeskBarRef.current = true;
+    lastDeskDragTimeRef.current = calc.time;
+    setIsDraggingDeskBar(true);
+    paintDeskProgress(calc.time, calc.dur);
+    if (onSeek) onSeek(calc.time);
+  };
+
+  const handleDeskBarPointerMove = (e) => {
+    if (!isDraggingDeskBarRef.current) return;
+    const calc = computeDeskTimeFromClientX(e.clientX);
+    if (!calc) return;
+
+    lastDeskDragTimeRef.current = calc.time;
+    paintDeskProgress(calc.time, calc.dur);
+    if (onSeek) onSeek(calc.time);
+  };
+
+  const handleDeskBarPointerEnd = () => {
+    if (!isDraggingDeskBarRef.current) return;
+    const committedTime = lastDeskDragTimeRef.current;
+    isDraggingDeskBarRef.current = false;
+    lastDeskDragTimeRef.current = null;
+    setIsDraggingDeskBar(false);
+    if (onSeekCommit && Number.isFinite(committedTime)) {
+      onSeekCommit(committedTime);
+    }
+  };
 
   useEffect(() => {
     offsetSecRef.current = offsetSec;
@@ -804,10 +983,31 @@ export default function LyricsView({
       }
     : { scrollBehavior: "auto" };
 
+  const isDeskBarActive = isHoveringDeskBar || isDraggingDeskBar;
+
   return (
     <div className="fixed inset-0 z-50 bg-[#121212] flex flex-col overflow-hidden">
-      {/* Верхняя панель без обложки: трек + регулятор сдвига тайминга + кнопка редактирования */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 md:px-6 py-3 border-b border-[#2A2A2A] bg-[#121212] shrink-0">
+      {/* Атмосферный тёмно-бордовый / размытый фон от обложки на ПК (md+) */}
+      <div
+        aria-hidden="true"
+        className="hidden md:block absolute inset-0 pointer-events-none overflow-hidden bg-gradient-to-br from-[#241013] via-[#170C0E] to-[#121212]"
+      >
+        {coverUrl && (
+          <img
+            src={coverUrl}
+            alt=""
+            className="w-full h-full object-cover scale-125 blur-[96px] opacity-30 saturate-150"
+          />
+        )}
+        <div className="absolute inset-0 bg-gradient-to-br from-[#1A0F0F]/75 via-[#140D0E]/82 to-[#0E0E0E]/92" />
+      </div>
+
+      {/* Верхняя панель: на мобильных всегда; на ПК — только в режиме редактирования */}
+      <div
+        className={`relative z-20 flex flex-wrap items-center justify-between gap-2.5 px-4 md:px-6 py-3 border-b border-[#2A2A2A] bg-[#121212] md:bg-transparent md:border-[#FFFFFF]/10 shrink-0 ${
+          isEditing ? "flex" : "flex md:hidden"
+        }`}
+      >
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <span className="text-sm font-medium text-[#FFFFFF] truncate">
@@ -824,7 +1024,7 @@ export default function LyricsView({
 
         {!isEditing ? (
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {/* Компактный регулятор сдвига тайминга (-0.5с / сброс 0.0с / +0.5с) */}
+            {/* Компактный регулятор сдвига тайминга на мобильном (-0.5с / 0.0с / +0.5с) */}
             {parsed.synced && (
               <div
                 className="flex items-center bg-[#181818] border border-[#2A2A2A] shrink-0"
@@ -896,9 +1096,35 @@ export default function LyricsView({
         )}
       </div>
 
+      {/* Верхний правый угол на ПК (md+): редактирование текста и круглая кнопка сворачивания ChevronDown */}
+      {!isEditing && (
+        <div className="hidden md:flex items-center gap-2.5 absolute top-5 right-6 z-30">
+          <button
+            type="button"
+            onClick={handleOpenEditor}
+            aria-label="Редактировать текст песни"
+            title="Редактировать / Добавить текст"
+            className="h-10 px-3.5 rounded-full flex items-center gap-2 bg-[#FFFFFF]/10 hover:bg-[#FFFFFF]/20 border border-[#FFFFFF]/10 text-xs font-medium text-[#F5F5F5] transition-colors"
+          >
+            <Pencil size={14} strokeWidth={1.75} />
+            <span>Текст</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Свернуть полноэкранное караоке"
+            title="Свернуть караоке"
+            className="w-10 h-10 rounded-full flex items-center justify-center bg-[#FFFFFF]/10 hover:bg-[#FFFFFF]/20 border border-[#FFFFFF]/10 text-[#F5F5F5] hover:text-[#FFFFFF] transition-colors"
+          >
+            <ChevronDown size={22} strokeWidth={2} />
+          </button>
+        </div>
+      )}
+
       {/* Режим редактирования текста */}
       {isEditing ? (
-        <div className="flex-1 flex flex-col px-4 sm:px-8 md:px-16 py-6 max-w-4xl w-full mx-auto min-h-0">
+        <div className="relative z-10 flex-1 flex flex-col px-4 sm:px-8 md:px-16 py-6 max-w-4xl w-full mx-auto min-h-0">
           {saveError && (
             <div className="mb-3 px-3 py-2 bg-[#181818] border border-[#2A2A2A] text-xs text-[#FFFFFF]">
               {saveError}
@@ -938,155 +1164,366 @@ export default function LyricsView({
           </div>
         </div>
       ) : (
-        /* Режим караоке / просмотра текста (без scroll-smooth для точной JS-анимации без «перелёта») */
-        <div
-          ref={scrollContainerRef}
-          onWheel={handleManualScrollIntent}
-          onTouchMove={handleManualScrollIntent}
-          onPointerDown={handleContainerPointerDown}
-          style={containerMaskStyle}
-          className="flex-1 overflow-y-auto overflow-x-hidden w-full"
-        >
-          {loading && (
-            <div className="h-full flex items-center justify-center px-4 sm:px-8 text-lg text-[#8A8A8A]">
-              Поиск текста песни...
-            </div>
-          )}
+        /* Основная сетка: одноколоночный экран на телефоне (< md), двухколоночный Яндекс-стиль на ПК (md+) */
+        <div className="relative z-10 flex-1 flex flex-col md:grid md:grid-cols-[minmax(320px,42%)_1fr] min-h-0 overflow-hidden">
+          {/* Левая колонка (только ПК md+): крупная квадратная обложка + управление треком */}
+          <aside className="hidden md:flex flex-col items-center justify-center px-8 lg:px-12 py-8 shrink-0 select-none">
+            <div className="w-72 lg:w-80 flex flex-col items-center gap-5">
+              {/* Квадратная обложка: при наведении по центру появляется ТОЛЬКО жёлтая кнопка Play/Pause */}
+              <div className="w-72 h-72 lg:w-80 lg:h-80 aspect-square rounded-2xl overflow-hidden relative group bg-[#181818] border border-[#FFFFFF]/10 flex items-center justify-center">
+                {coverUrl ? (
+                  <img
+                    src={coverUrl}
+                    alt={track?.title || "Обложка"}
+                    className={`w-full h-full object-cover object-center ${
+                      isYouTubeSource(track?.source) ? "scale-[1.35]" : ""
+                    }`}
+                  />
+                ) : (
+                  <Music size={56} className="text-[#8A8A8A]" />
+                )}
 
-          {!loading && parsed.lines.length === 0 && (
-            <div className="max-w-xl mx-auto px-4 sm:px-8 text-center space-y-4 pt-16">
-              <div className="text-lg text-[#8A8A8A]">
-                Текст для этого трека не найден на lrclib.net.
-              </div>
-              <div className="flex flex-wrap items-center justify-center gap-2.5">
                 <button
                   type="button"
-                  onClick={handleOpenEditor}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-medium bg-[#181818] border border-[#2A2A2A] text-[#FFFFFF] hover:bg-[#202020] transition-colors"
+                  onClick={() => onTogglePlay && onTogglePlay()}
+                  aria-label={isPlaying ? "Пауза" : "Воспроизвести"}
+                  className="absolute inset-0 flex items-center justify-center bg-[#000000]/40 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity duration-200 cursor-pointer"
                 >
-                  <Pencil size={14} strokeWidth={1.75} />
-                  <span>Добавить текст вручную</span>
+                  <span className="w-16 h-16 rounded-full flex items-center justify-center bg-[#FFCC00] hover:bg-[#FFD633] text-[#000000] transition-transform duration-150 scale-95 group-hover:scale-100">
+                    {isPlaying ? (
+                      <Pause size={28} strokeWidth={2.25} fill="#000000" />
+                    ) : (
+                      <Play
+                        size={28}
+                        strokeWidth={2.25}
+                        fill="#000000"
+                        className="ml-1"
+                      />
+                    )}
+                  </span>
+                </button>
+              </div>
+
+              {/* Название трека и исполнитель */}
+              <div className="w-full space-y-1 text-left">
+                <div className="flex items-center gap-2 min-w-0">
+                  <h2 className="text-xl font-bold text-[#FFFFFF] truncate">
+                    {track?.title}
+                  </h2>
+                  {parsed.synced && (
+                    <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold tracking-wider uppercase bg-[#FFFFFF]/10 border border-[#FFFFFF]/10 text-[#FFCC00] shrink-0">
+                      LRC
+                    </span>
+                  )}
+                </div>
+                <div className="text-sm text-[#B3B3B3] truncate">
+                  {track?.artist}
+                </div>
+              </div>
+
+              {/* Полоска перемотки 60 FPS с таймерами */}
+              <div className="w-full space-y-1">
+                <div
+                  ref={deskBarTrackRef}
+                  onPointerDown={handleDeskBarPointerDown}
+                  onPointerMove={handleDeskBarPointerMove}
+                  onPointerUp={handleDeskBarPointerEnd}
+                  onPointerCancel={handleDeskBarPointerEnd}
+                  onMouseEnter={() => setIsHoveringDeskBar(true)}
+                  onMouseLeave={() => setIsHoveringDeskBar(false)}
+                  role="slider"
+                  aria-label="Прогресс воспроизведения"
+                  aria-valuemin={0}
+                  aria-valuemax={Math.round(duration || 0)}
+                  aria-valuenow={Math.round(currentTime || 0)}
+                  className="relative w-full h-5 flex items-center cursor-pointer touch-none"
+                >
+                  <div
+                    className={`relative w-full bg-[#FFFFFF]/20 rounded-full transition-[height] duration-100 ${
+                      isDeskBarActive ? "h-1.5" : "h-1"
+                    }`}
+                  >
+                    <div
+                      ref={deskFillRef}
+                      className="absolute inset-y-0 left-0 bg-[#FFCC00] rounded-full"
+                      style={{ width: "0%" }}
+                    />
+                    <div
+                      ref={deskThumbRef}
+                      className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-3 h-3 rounded-full bg-[#FFCC00] pointer-events-none transition-transform duration-100 ${
+                        isDraggingDeskBar
+                          ? "scale-150"
+                          : isHoveringDeskBar
+                          ? "scale-125"
+                          : "scale-100"
+                      }`}
+                      style={{ left: "0%" }}
+                    />
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between text-[11px] tabular-nums text-[#A0A0A0]">
+                  <span ref={deskTimeTextRef}>{formatTime(currentTime)}</span>
+                  <span>{formatTime(duration)}</span>
+                </div>
+              </div>
+
+              {/* Кнопки управления 🔀 ⏮ ⏭ 🔁 и сердечко ❤️ */}
+              <div className="w-full flex items-center justify-between px-1">
+                <button
+                  type="button"
+                  onClick={onToggleShuffle}
+                  aria-label="Перемешивание"
+                  className={`p-2 rounded-full transition-colors ${
+                    shuffle
+                      ? "text-[#FFCC00] bg-[#FFFFFF]/10"
+                      : "text-[#A0A0A0] hover:text-[#FFFFFF] hover:bg-[#FFFFFF]/10"
+                  }`}
+                >
+                  <Shuffle size={18} strokeWidth={1.8} />
                 </button>
 
-                <a
-                  href={searchUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-medium bg-[#181818] border border-[#2A2A2A] text-[#F5F5F5] hover:bg-[#202020] hover:text-[#FFFFFF] transition-colors"
+                <button
+                  type="button"
+                  onClick={onPrev}
+                  aria-label="Предыдущий трек"
+                  className="p-2 rounded-full text-[#F5F5F5] hover:text-[#FFFFFF] hover:bg-[#FFFFFF]/10 transition-colors"
                 >
-                  <Search size={14} strokeWidth={1.75} />
-                  <span>Найти текст в поиске</span>
-                </a>
+                  <SkipBack size={22} strokeWidth={1.8} />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onNext}
+                  aria-label="Следующий трек"
+                  className="p-2 rounded-full text-[#F5F5F5] hover:text-[#FFFFFF] hover:bg-[#FFFFFF]/10 transition-colors"
+                >
+                  <SkipForward size={22} strokeWidth={1.8} />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onCycleRepeat}
+                  aria-label="Повтор"
+                  className={`p-2 rounded-full transition-colors ${
+                    repeatMode !== "off"
+                      ? "text-[#FFCC00] bg-[#FFFFFF]/10"
+                      : "text-[#A0A0A0] hover:text-[#FFFFFF] hover:bg-[#FFFFFF]/10"
+                  }`}
+                >
+                  {repeatMode === "one" ? (
+                    <Repeat1 size={18} strokeWidth={1.8} />
+                  ) : (
+                    <Repeat size={18} strokeWidth={1.8} />
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => track && onToggleLike && onToggleLike(track)}
+                  aria-label="Любимое"
+                  className="p-2 rounded-full text-[#A0A0A0] hover:text-[#FFFFFF] hover:bg-[#FFFFFF]/10 transition-colors"
+                >
+                  <Heart
+                    size={19}
+                    strokeWidth={1.8}
+                    className={
+                      track?.is_liked
+                        ? "fill-[#FFCC00] text-[#FFCC00]"
+                        : ""
+                    }
+                  />
+                </button>
               </div>
-            </div>
-          )}
 
-          {/* Синхронизированный караоке-режим (.lrc): фиксированный размер шрифта и межстрочный интервал */}
-          {!loading && parsed.synced && parsed.lines.length > 0 && (
-            <div className="w-full max-w-3xl mx-auto px-6 sm:px-10 pt-[35vh] pb-[65vh] space-y-5 text-center overflow-x-hidden">
-              {parsed.lines.map((line, idx) => {
-                const breakSlot = breakSlots.get(idx);
-                const isBreakActiveHere = breakState.targetIndex === idx;
-                const lineStyle = getKaraokeLineStyle(
-                  idx,
-                  activeIndex,
-                  breakState.targetIndex,
-                  isManualScrollPaused
-                );
-                return (
-                  <React.Fragment key={`${idx}-${line.time}`}>
-                    {/* Слот индикатора вступления / длинного проигрыша прямо над следующей строкой */}
-                    {breakSlot && (
-                      <div
-                        ref={(el) => {
-                          breakRefs.current[idx] = el;
-                        }}
-                        aria-hidden={!isBreakActiveHere}
-                        className={`h-14 flex items-center justify-center select-none pointer-events-none transition-[opacity,transform] duration-500 ease-out ${
-                          isBreakActiveHere
-                            ? "opacity-100 scale-100"
-                            : "opacity-0 scale-95"
-                        }`}
-                      >
-                        {isBreakActiveHere && breakState.mode === "dots" && (
-                          <div
-                            className="flex items-center justify-center gap-3.5"
-                            aria-label="Инструментальное вступление"
-                          >
-                            {[0, 1, 2, 3].map((dotIdx) => (
-                              <span
-                                key={dotIdx}
-                                ref={(el) => {
-                                  if (!dotRefs.current[idx]) {
-                                    dotRefs.current[idx] = [];
-                                  }
-                                  dotRefs.current[idx][dotIdx] = el;
-                                }}
-                                style={{
-                                  willChange:
-                                    "transform, opacity, background-color",
-                                }}
-                                className="w-3 h-3 rounded-full bg-[#FFFFFF]/40"
-                              />
-                            ))}
-                          </div>
-                        )}
-
-                        {isBreakActiveHere &&
-                          breakState.mode === "countdown" &&
-                          breakState.countdownDigit !== null && (
-                            <span
-                              ref={(el) => {
-                                countdownRefs.current[idx] = el;
-                              }}
-                              style={{ willChange: "transform, opacity" }}
-                              className="text-4xl md:text-5xl font-extrabold tabular-nums leading-none text-[#FFCC00]"
-                            >
-                              {breakState.countdownDigit}
-                            </span>
-                          )}
-                      </div>
-                    )}
-
-                    <p
-                      ref={(el) => {
-                        lineRefs.current[idx] = el;
-                      }}
-                      onClick={() => handleLineClick(line, idx)}
-                      style={lineStyle}
-                      className="w-full break-words origin-center cursor-pointer select-none text-xl md:text-2xl leading-snug font-bold transition-[transform,opacity,color] duration-500 ease-out"
-                    >
-                      {line.text}
-                    </p>
-                  </React.Fragment>
-                );
-              })}
-            </div>
-          )}
-
-          {/* Обычный текст без таймкодов — аккуратно по центру */}
-          {!loading && !parsed.synced && parsed.lines.length > 0 && (
-            <div className="w-full max-w-3xl mx-auto px-6 sm:px-10 py-12 pb-32 space-y-4 text-center overflow-x-hidden">
-              {parsed.lines.map((line, idx) => (
-                <p
-                  key={idx}
-                  className="w-full break-words text-xl md:text-2xl leading-snug font-medium text-[#E5E5E5]"
+              {/* Регулятор сдвига тайминга -0.5с / 0.0с / +0.5с */}
+              {parsed.synced && (
+                <div
+                  className="flex items-center rounded-lg overflow-hidden bg-[#FFFFFF]/5 border border-[#FFFFFF]/10"
+                  title="Сдвиг тайминга текста (для клипов с длинным вступлением)"
                 >
-                  {line.text}
-                </p>
-              ))}
+                  <button
+                    type="button"
+                    onClick={() => handleAdjustOffset(-OFFSET_STEP_SEC)}
+                    aria-label="Сдвинуть текст на 0.5 секунды назад"
+                    className="px-3 py-1.5 text-xs font-medium text-[#F5F5F5] hover:bg-[#FFFFFF]/10 hover:text-[#FFFFFF] transition-colors tabular-nums"
+                  >
+                    -0.5с
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleResetOffset}
+                    aria-label="Сбросить сдвиг тайминга в 0.0с"
+                    title="Нажмите, чтобы сбросить сдвиг в 0.0с"
+                    className={`px-3 py-1.5 text-xs font-medium border-x border-[#FFFFFF]/10 hover:bg-[#FFFFFF]/10 transition-colors tabular-nums min-w-[4rem] text-center ${
+                      offsetSec !== 0 ? "text-[#FFCC00]" : "text-[#B3B3B3]"
+                    }`}
+                  >
+                    {formatOffsetLabel(offsetSec)}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleAdjustOffset(OFFSET_STEP_SEC)}
+                    aria-label="Сдвинуть текст на 0.5 секунды вперёд"
+                    className="px-3 py-1.5 text-xs font-medium text-[#F5F5F5] hover:bg-[#FFFFFF]/10 hover:text-[#FFFFFF] transition-colors tabular-nums"
+                  >
+                    +0.5с
+                  </button>
+                </div>
+              )}
             </div>
-          )}
+          </aside>
+
+          {/* Правая колонка (на телефоне — единственный экран): прокручиваемый караоке-текст */}
+          <div
+            ref={scrollContainerRef}
+            onWheel={handleManualScrollIntent}
+            onTouchMove={handleManualScrollIntent}
+            onPointerDown={handleContainerPointerDown}
+            style={containerMaskStyle}
+            className="flex-1 h-full overflow-y-auto overflow-x-hidden w-full"
+          >
+            {loading && (
+              <div className="h-full flex items-center justify-center px-4 sm:px-8 text-lg text-[#8A8A8A]">
+                Поиск текста песни...
+              </div>
+            )}
+
+            {!loading && parsed.lines.length === 0 && (
+              <div className="max-w-xl mx-auto px-4 sm:px-8 text-center space-y-4 pt-16 md:pt-32">
+                <div className="text-lg text-[#8A8A8A]">
+                  Текст для этого трека не найден на lrclib.net.
+                </div>
+                <div className="flex flex-wrap items-center justify-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={handleOpenEditor}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-medium bg-[#181818] border border-[#2A2A2A] text-[#FFFFFF] hover:bg-[#202020] transition-colors"
+                  >
+                    <Pencil size={14} strokeWidth={1.75} />
+                    <span>Добавить текст вручную</span>
+                  </button>
+
+                  <a
+                    href={searchUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-medium bg-[#181818] border border-[#2A2A2A] text-[#F5F5F5] hover:bg-[#202020] hover:text-[#FFFFFF] transition-colors"
+                  >
+                    <Search size={14} strokeWidth={1.75} />
+                    <span>Найти текст в поиске</span>
+                  </a>
+                </div>
+              </div>
+            )}
+
+            {/* Синхронизированный караоке-режим (.lrc): фиксированный размер шрифта и межстрочный интервал */}
+            {!loading && parsed.synced && parsed.lines.length > 0 && (
+              <div className="w-full max-w-3xl mx-auto px-6 sm:px-10 md:px-12 pt-[35vh] pb-[65vh] space-y-5 text-center overflow-x-hidden">
+                {parsed.lines.map((line, idx) => {
+                  const breakSlot = breakSlots.get(idx);
+                  const isBreakActiveHere = breakState.targetIndex === idx;
+                  const lineStyle = getKaraokeLineStyle(
+                    idx,
+                    activeIndex,
+                    breakState.targetIndex,
+                    isManualScrollPaused
+                  );
+                  return (
+                    <React.Fragment key={`${idx}-${line.time}`}>
+                      {/* Слот индикатора вступления / длинного проигрыша прямо над следующей строкой */}
+                      {breakSlot && (
+                        <div
+                          ref={(el) => {
+                            breakRefs.current[idx] = el;
+                          }}
+                          aria-hidden={!isBreakActiveHere}
+                          className={`h-14 flex items-center justify-center select-none pointer-events-none transition-[opacity,transform] duration-500 ease-out ${
+                            isBreakActiveHere
+                              ? "opacity-100 scale-100"
+                              : "opacity-0 scale-95"
+                          }`}
+                        >
+                          {isBreakActiveHere && breakState.mode === "dots" && (
+                            <div
+                              className="flex items-center justify-center gap-3.5"
+                              aria-label="Инструментальное вступление"
+                            >
+                              {[0, 1, 2, 3].map((dotIdx) => (
+                                <span
+                                  key={dotIdx}
+                                  ref={(el) => {
+                                    if (!dotRefs.current[idx]) {
+                                      dotRefs.current[idx] = [];
+                                    }
+                                    dotRefs.current[idx][dotIdx] = el;
+                                  }}
+                                  style={{
+                                    willChange:
+                                      "transform, opacity, background-color",
+                                  }}
+                                  className="w-3 h-3 rounded-full bg-[#FFFFFF]/40"
+                                />
+                              ))}
+                            </div>
+                          )}
+
+                          {isBreakActiveHere &&
+                            breakState.mode === "countdown" &&
+                            breakState.countdownDigit !== null && (
+                              <span
+                                ref={(el) => {
+                                  countdownRefs.current[idx] = el;
+                                }}
+                                style={{ willChange: "transform, opacity" }}
+                                className="text-4xl md:text-5xl font-extrabold tabular-nums leading-none text-[#FFCC00]"
+                              >
+                                {breakState.countdownDigit}
+                              </span>
+                            )}
+                        </div>
+                      )}
+
+                      <p
+                        ref={(el) => {
+                          lineRefs.current[idx] = el;
+                        }}
+                        onClick={() => handleLineClick(line, idx)}
+                        style={lineStyle}
+                        className="w-full break-words origin-center cursor-pointer select-none text-xl md:text-2xl leading-snug font-bold transition-[transform,opacity,color] duration-500 ease-out"
+                      >
+                        {line.text}
+                      </p>
+                    </React.Fragment>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Обычный текст без таймкодов — аккуратно по центру */}
+            {!loading && !parsed.synced && parsed.lines.length > 0 && (
+              <div className="w-full max-w-3xl mx-auto px-6 sm:px-10 md:px-12 py-12 md:py-20 pb-32 space-y-4 text-center overflow-x-hidden">
+                {parsed.lines.map((line, idx) => (
+                  <p
+                    key={idx}
+                    className="w-full break-words text-xl md:text-2xl leading-snug font-medium text-[#E5E5E5]"
+                  >
+                    {line.text}
+                  </p>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
-      {/* Кнопка сворачивания текста строго в правом нижнем углу */}
+      {/* Кнопка сворачивания текста строго в правом нижнем углу на мобильных экранах (< md) */}
       <button
         type="button"
         onClick={onClose}
         aria-label="Свернуть текст"
         title="Вернуться к списку треков"
-        className="fixed bottom-6 right-6 w-12 h-12 flex items-center justify-center bg-[#181818] border border-[#2A2A2A] text-[#F5F5F5] hover:bg-[#2A2A2A] hover:text-[#FFFFFF] transition-colors"
+        className="md:hidden fixed bottom-6 right-6 z-30 w-12 h-12 flex items-center justify-center bg-[#181818] border border-[#2A2A2A] text-[#F5F5F5] hover:bg-[#2A2A2A] hover:text-[#FFFFFF] transition-colors"
       >
         <Minimize2 size={20} strokeWidth={1.75} />
       </button>

@@ -4,7 +4,6 @@ import {
   ArrowLeftRight,
   Volume2,
   VolumeX,
-  Trash2,
   Music,
   Heart,
   Waves,
@@ -13,8 +12,8 @@ import {
 } from "lucide-react";
 
 /**
- * Компактная мобильная шапка (< 768px) по макетам Krita:
- * - Верхняя строка: ☰ Меню слева; компактные 🗑 Удалённое, ⇄ Синхронизация и 🔊/🔇 Звук справа.
+ * Компактная мобильная шапка (< 768px):
+ * - Верхняя строка: ☰ Меню слева; компактные ⇄ Синхронизация и 🔊/🔇 Звук справа (раздел «Удалённое» открывается из меню).
  * - Вторая полоса-переключатель зависит от текущей категории:
  *   • внутри «Облачного диска» (my / liked): «Мои треки» | «Любимое»;
  *   • внутри «ЯНДЕКС» (yandex_wave / yandex_likes): «Моя волна» | «Мои треки Яндекс».
@@ -26,7 +25,6 @@ export default function MobileHeader({
   likedCount = 0,
   yandexWaveCount = 0,
   yandexLikesCount = 0,
-  deletedCount = 0,
   syncEnabled = true,
   isSyncingNow = false,
   onToggleSyncEnabled,
@@ -46,11 +44,10 @@ export default function MobileHeader({
     activeView?.type === "my" || activeView?.type === "liked";
   const isYandexCategory =
     activeView?.type === "yandex_wave" || activeView?.type === "yandex_likes";
-  const isDeletedActive = activeView?.type === "deleted";
 
   return (
     <div className="flex flex-col md:hidden shrink-0 bg-[#181818] border-b border-[#2A2A2A]">
-      {/* Строка 1: ☰ Меню | быстрые компактные кнопки (Удалённое, Синхронизация ⇄, Звук) */}
+      {/* Строка 1: ☰ Меню | компактные кнопки Синхронизация ⇄ и Звук */}
       <header className="flex items-center justify-between gap-2 px-2.5 py-2 border-b border-[#2A2A2A]">
         <button
           type="button"
@@ -66,25 +63,6 @@ export default function MobileHeader({
         </button>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {/* Компактный быстрый переход в «Удалённое» (без перегрузки строки) */}
-          <button
-            type="button"
-            onClick={() => {
-              setIsSyncMenuOpen(false);
-              onSelectView({ type: "deleted" });
-            }}
-            aria-label="Удалённое"
-            title={`Удалённое (${deletedCount})`}
-            className={`h-8 px-2 flex items-center justify-center gap-1 border text-xs tabular-nums transition-colors ${
-              isDeletedActive
-                ? "bg-[#242424] border-[#FFCC00] text-[#FFCC00]"
-                : "bg-[#121212] border-[#2A2A2A] text-[#8A8A8A] hover:text-[#FFFFFF] hover:bg-[#242424]"
-            }`}
-          >
-            <Trash2 size={14} strokeWidth={1.75} />
-            {deletedCount > 0 && <span>{deletedCount}</span>}
-          </button>
-
           {/* Кнопка ⇄ Синхронизация */}
           <button
             type="button"

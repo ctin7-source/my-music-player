@@ -1089,7 +1089,18 @@ export default function App() {
           isPlaying={audio.isPlaying}
           track={audio.currentTrack}
           currentTime={audio.currentTime}
+          duration={audio.duration}
+          accessToken={accessToken}
+          shuffle={audio.shuffle}
+          repeatMode={audio.repeatMode}
+          onTogglePlay={audio.handleTogglePlay}
+          onPrev={audio.handlePrev}
+          onNext={audio.handleNext}
           onSeek={audio.handleSeek}
+          onSeekCommit={audio.handleSeekCommit}
+          onToggleShuffle={() => audio.setShuffle((s) => !s)}
+          onCycleRepeat={audio.cycleRepeat}
+          onToggleLike={handleToggleLike}
           onClose={() => setIsLyricsOpen(false)}
           onLyricsLoaded={handleLyricsLoaded}
         />
