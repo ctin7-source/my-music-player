@@ -221,23 +221,24 @@ export default function PlayerBar({
   return (
     <footer className="w-full max-w-full overflow-hidden box-border bg-[#141414] border-t-2 border-[#FFCC00]/70 px-3 py-2.5 shrink-0 select-none">
       {/*
-        Единая адаптивная сетка строго в пределах ширины экрана (minmax(0,1fr) исключает выход за правый край):
+        Адаптивная раскладка строго в пределах ширины центральной колонки на ПК (между Sidebar и VolumeBar)
+        и на всю ширину экрана на мобильных устройствах (< md):
         • На телефоне (< md):
-          1) Обложка + название на всю ширину
+          1) Обложка + название и исполнитель на всю ширину
           2) Прогресс-бар с таймерами
           3) Симметричный ряд кнопок: [T=] [🔀] [⏮] [Play/Pause по центру] [⏭] [🔁] [❤️]
         • На ПК (md+):
-          1) Прогресс-бар строго во всю ширину окна
-          2) [Обложка/название | Кнопки управления | Громкость, T=, Скачать, Лайк]
+          1) Прогресс-бар строго во всю ширину центральной колонки
+          2) [Обложка/название | Кнопки управления по центру | Громкость, T=, Скачать, Лайк]
       */}
-      <div className="w-full max-w-full min-w-0 grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-y-2 md:gap-x-3">
+      <div className="w-full max-w-full min-w-0 grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-y-2 md:gap-x-2 lg:gap-x-3">
         {/* Блок 1: Обложка + название трека и исполнитель */}
         <button
           type="button"
           onClick={() => track && onToggleLyrics()}
           disabled={!track}
           title="Открыть караоке / текст песни"
-          className="order-1 md:order-2 md:col-start-1 md:row-start-2 flex items-center gap-3 w-full max-w-full min-w-0 text-left disabled:opacity-50"
+          className="order-1 md:order-2 md:col-start-1 md:row-start-2 flex items-center gap-2.5 lg:gap-3 w-full max-w-full min-w-0 text-left disabled:opacity-50"
         >
           <div className="w-11 h-11 aspect-square bg-[#121212] border border-[#2A2A2A] shrink-0 flex items-center justify-center overflow-hidden">
             {coverUrl ? (
@@ -265,8 +266,8 @@ export default function PlayerBar({
           </div>
         </button>
 
-        {/* Блок 2: Прогресс-бар 60 FPS строго в рамках ширины окна */}
-        <div className="order-2 md:order-1 md:col-span-3 md:row-start-1 flex items-center gap-2 md:gap-3 w-full max-w-full min-w-0">
+        {/* Блок 2: Прогресс-бар 60 FPS строго в рамках ширины контейнера */}
+        <div className="order-2 md:order-1 md:col-span-3 md:row-start-1 flex items-center gap-2 md:gap-2.5 w-full max-w-full min-w-0">
           <span
             ref={timeTextRef}
             className="text-[11px] tabular-nums text-[#8A8A8A] w-9 text-right shrink-0"
@@ -324,7 +325,7 @@ export default function PlayerBar({
         </div>
 
         {/* Блок 3: Симметричный ряд управления (на мобильном: [T=] [🔀] [⏮] [Play/Pause] [⏭] [🔁] [❤️]) */}
-        <div className="order-3 md:order-3 md:col-start-2 md:row-start-2 flex items-center justify-center gap-1.5 sm:gap-2.5 md:gap-2 pt-0.5 md:pt-0 w-full md:w-auto min-w-0 shrink-0">
+        <div className="order-3 md:order-3 md:col-start-2 md:row-start-2 flex items-center justify-center gap-1.5 sm:gap-2.5 md:gap-1 lg:gap-2 pt-0.5 md:pt-0 w-full md:w-auto min-w-0 shrink-0">
           {/* 1. Слева на мобильном (до Перемешать): кнопка караоке-текста T= */}
           <button
             type="button"
@@ -346,7 +347,7 @@ export default function PlayerBar({
             type="button"
             onClick={onToggleShuffle}
             aria-label="Перемешивание"
-            className={`w-9 h-9 flex items-center justify-center shrink-0 transition-colors ${
+            className={`w-9 h-9 md:w-8 md:h-8 lg:w-9 lg:h-9 flex items-center justify-center shrink-0 transition-colors ${
               shuffle ? "text-[#FFCC00]" : "text-[#8A8A8A] hover:text-[#F5F5F5]"
             }`}
           >
@@ -359,7 +360,7 @@ export default function PlayerBar({
             onClick={onPrev}
             disabled={!track}
             aria-label="Предыдущий"
-            className="w-9 h-9 flex items-center justify-center shrink-0 text-[#F5F5F5] hover:text-[#FFFFFF] disabled:opacity-40 transition-colors"
+            className="w-9 h-9 md:w-8 md:h-8 lg:w-9 lg:h-9 flex items-center justify-center shrink-0 text-[#F5F5F5] hover:text-[#FFFFFF] disabled:opacity-40 transition-colors"
           >
             <SkipBack size={18} strokeWidth={1.75} />
           </button>
@@ -370,7 +371,7 @@ export default function PlayerBar({
             onClick={onTogglePlay}
             disabled={!track}
             aria-label={isPlaying ? "Пауза" : "Воспроизвести"}
-            className="w-11 h-11 rounded-full flex items-center justify-center shrink-0 bg-[#FFCC00] text-[#000000] hover:bg-[#FFD633] disabled:opacity-40 transition-colors"
+            className="w-11 h-11 md:w-10 md:h-10 lg:w-11 lg:h-11 rounded-full flex items-center justify-center shrink-0 bg-[#FFCC00] text-[#000000] hover:bg-[#FFD633] disabled:opacity-40 transition-colors"
           >
             {isPlaying ? (
               <Pause size={20} strokeWidth={2.25} fill="#000000" />
@@ -390,7 +391,7 @@ export default function PlayerBar({
             onClick={onNext}
             disabled={!track}
             aria-label="Следующий"
-            className="w-9 h-9 flex items-center justify-center shrink-0 text-[#F5F5F5] hover:text-[#FFFFFF] disabled:opacity-40 transition-colors"
+            className="w-9 h-9 md:w-8 md:h-8 lg:w-9 lg:h-9 flex items-center justify-center shrink-0 text-[#F5F5F5] hover:text-[#FFFFFF] disabled:opacity-40 transition-colors"
           >
             <SkipForward size={18} strokeWidth={1.75} />
           </button>
@@ -409,7 +410,7 @@ export default function PlayerBar({
                 ? "Повтор одного трека (вкл)"
                 : "Повтор всего списка (нажмите для повтора одного трека)"
             }
-            className={`w-9 h-9 flex items-center justify-center shrink-0 transition-colors ${
+            className={`w-9 h-9 md:w-8 md:h-8 lg:w-9 lg:h-9 flex items-center justify-center shrink-0 transition-colors ${
               isRepeatOne
                 ? "text-[#FFCC00]"
                 : "text-[#8A8A8A] hover:text-[#F5F5F5]"
@@ -435,14 +436,14 @@ export default function PlayerBar({
           </button>
         </div>
 
-        {/* Блок 4: Правые действия на ПК — строго внутри ширины окна */}
-        <div className="hidden md:flex md:order-4 md:col-start-3 md:row-start-2 items-center gap-1.5 lg:gap-2 justify-end min-w-0 max-w-full shrink-0">
+        {/* Блок 4: Правые действия на ПК — компактно в рамках центральной колонки */}
+        <div className="hidden md:flex md:order-4 md:col-start-3 md:row-start-2 items-center gap-1 lg:gap-1.5 justify-end min-w-0 max-w-full shrink-0">
           <button
             type="button"
             onClick={onToggleMute}
             aria-label={isMuted ? "Включить звук" : "Отключить звук"}
             title={isMuted ? "Вернуть громкость" : "Отключить звук"}
-            className={`flex items-center gap-1 px-2 py-1.5 border text-xs tabular-nums shrink-0 transition-colors ${
+            className={`flex items-center gap-1 px-1.5 lg:px-2 py-1.5 border text-xs tabular-nums shrink-0 transition-colors ${
               isMuted
                 ? "text-red-500 border-red-500/50 bg-red-500/10 hover:bg-red-500/20"
                 : "bg-[#121212] border-[#2A2A2A] text-[#FFFFFF] hover:bg-[#242424]"
@@ -453,7 +454,7 @@ export default function PlayerBar({
             ) : (
               <Volume2 size={15} strokeWidth={1.75} className="text-[#FFCC00]" />
             )}
-            <span>{volumePercent}%</span>
+            <span className="hidden lg:inline">{volumePercent}%</span>
           </button>
 
           <button
@@ -462,7 +463,7 @@ export default function PlayerBar({
             disabled={!track}
             aria-label="Текст песни"
             title="Открыть караоке / текст песни"
-            className={`p-2 shrink-0 transition-colors disabled:opacity-40 ${
+            className={`p-1.5 lg:p-2 shrink-0 transition-colors disabled:opacity-40 ${
               isLyricsOpen
                 ? "text-[#FFCC00] bg-[#2A2A2A]"
                 : "text-[#8A8A8A] hover:text-[#FFFFFF]"
@@ -489,7 +490,7 @@ export default function PlayerBar({
                 ? "Скачан в IndexedDB (нажмите, чтобы удалить)"
                 : "Скачать для прослушивания офлайн"
             }
-            className={`p-2 shrink-0 transition-colors disabled:opacity-40 ${
+            className={`p-1.5 lg:p-2 shrink-0 transition-colors disabled:opacity-40 ${
               isTrackDownloading
                 ? "text-[#F5F5F5]"
                 : isTrackCached
@@ -509,7 +510,7 @@ export default function PlayerBar({
             onClick={() => track && onToggleLike(track)}
             disabled={!track}
             aria-label="Лайк"
-            className="p-2 shrink-0 text-[#8A8A8A] hover:text-[#FFFFFF] disabled:opacity-40 transition-colors"
+            className="p-1.5 lg:p-2 shrink-0 text-[#8A8A8A] hover:text-[#FFFFFF] disabled:opacity-40 transition-colors"
           >
             <Heart
               size={16}

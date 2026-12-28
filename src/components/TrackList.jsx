@@ -366,18 +366,46 @@ export default function TrackList({
   const isYandexCategory =
     activeView?.type === "yandex_wave" || activeView?.type === "yandex_likes";
 
+  const renderWaveRefreshButton = () => (
+    <div className="flex flex-col items-center justify-center gap-2 py-6 px-4">
+      <button
+        type="button"
+        onClick={onRefreshWave}
+        disabled={isRefreshingWave}
+        className="inline-flex items-center justify-center gap-2 bg-[#22C55E] hover:bg-[#16A34A] text-[#0A0A0A] font-semibold px-6 py-2.5 rounded-lg text-sm disabled:opacity-60 transition-colors cursor-pointer"
+      >
+        <RefreshCw
+          size={16}
+          strokeWidth={2.2}
+          className={isRefreshingWave ? "animate-spin" : ""}
+        />
+        <span>
+          {isRefreshingWave
+            ? "Подгружаем 5 свежих треков..."
+            : "Обновить Волну (+5 треков)"}
+        </span>
+      </button>
+
+      {waveStatusText && (
+        <span className="text-xs text-[#8A8A8A] text-center">
+          {waveStatusText}
+        </span>
+      )}
+    </div>
+  );
+
   return (
-    <main className="flex-1 flex flex-col min-w-0 bg-[#121212] overflow-hidden">
+    <main className="flex-1 flex flex-col min-w-0 min-h-0 bg-[#121212] overflow-hidden">
       {/* Плашка статуса / ошибок */}
       {statusMessage && (
-        <div className="px-4 py-2 bg-[#181818] border-b border-[#2A2A2A] text-xs text-[#FFFFFF]">
+        <div className="px-4 py-2 bg-[#181818] border-b border-[#2A2A2A] text-xs text-[#FFFFFF] shrink-0">
           {statusMessage}
         </div>
       )}
 
       {/* Показывается ТОЛЬКО если приватный файл вернул 401/403 после всех резервных ссылок */}
       {needsDriveReauth && (
-        <div className="flex items-center justify-between gap-3 px-4 py-2.5 bg-[#181818] border-b border-[#2A2A2A]">
+        <div className="flex items-center justify-between gap-3 px-4 py-2.5 bg-[#181818] border-b border-[#2A2A2A] shrink-0">
           <span className="text-xs text-[#F5F5F5]">
             Для приватного файла друга требуется вход в Google Диск.
           </span>
@@ -392,83 +420,87 @@ export default function TrackList({
         </div>
       )}
 
-      {/* Увеличенные верхние вкладки категорий на ПК: Облачный диск */}
+      {/* Верхние вкладки категорий на ПК с жёлтой общей рамкой: Облачный диск */}
       {isCloudCategory && onSelectView && (
-        <div className="hidden md:grid grid-cols-2 bg-[#181818] border-b border-[#2A2A2A] shrink-0">
-          <button
-            type="button"
-            onClick={() => onSelectView({ type: "my" })}
-            className={`flex items-center justify-center gap-2.5 px-5 py-4 text-base font-semibold border-r border-[#2A2A2A] transition-colors ${
-              activeView.type === "my"
-                ? "bg-[#121212] text-[#FFCC00]"
-                : "bg-[#181818] text-[#8A8A8A] hover:text-[#F5F5F5]"
-            }`}
-          >
-            <Music size={18} strokeWidth={1.9} />
-            <span>Мои треки</span>
-            <span className="text-sm font-medium text-[#8A8A8A] tabular-nums">
-              {myCount}
-            </span>
-          </button>
+        <div className="hidden md:block px-3 pt-3 pb-2 bg-[#121212] shrink-0">
+          <div className="grid grid-cols-2 bg-[#141414] border border-[#FFCC00] rounded-lg overflow-hidden">
+            <button
+              type="button"
+              onClick={() => onSelectView({ type: "my" })}
+              className={`flex items-center justify-center gap-2.5 px-5 py-4 text-base font-semibold border-r border-[#FFCC00]/30 transition-colors ${
+                activeView.type === "my"
+                  ? "bg-[#1E1E1E] text-[#FFCC00]"
+                  : "bg-[#141414] text-[#8A8A8A] hover:text-[#F5F5F5] hover:bg-[#1A1A1A]"
+              }`}
+            >
+              <Music size={18} strokeWidth={1.9} />
+              <span>Мои треки</span>
+              <span className="text-sm font-medium text-[#8A8A8A] tabular-nums">
+                {myCount}
+              </span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => onSelectView({ type: "liked" })}
-            className={`flex items-center justify-center gap-2.5 px-5 py-4 text-base font-semibold transition-colors ${
-              activeView.type === "liked"
-                ? "bg-[#121212] text-[#FFCC00]"
-                : "bg-[#181818] text-[#8A8A8A] hover:text-[#F5F5F5]"
-            }`}
-          >
-            <Heart size={18} strokeWidth={1.9} />
-            <span>Любимое</span>
-            <span className="text-sm font-medium text-[#8A8A8A] tabular-nums">
-              {likedCount}
-            </span>
-          </button>
+            <button
+              type="button"
+              onClick={() => onSelectView({ type: "liked" })}
+              className={`flex items-center justify-center gap-2.5 px-5 py-4 text-base font-semibold transition-colors ${
+                activeView.type === "liked"
+                  ? "bg-[#1E1E1E] text-[#FFCC00]"
+                  : "bg-[#141414] text-[#8A8A8A] hover:text-[#F5F5F5] hover:bg-[#1A1A1A]"
+              }`}
+            >
+              <Heart size={18} strokeWidth={1.9} />
+              <span>Любимое</span>
+              <span className="text-sm font-medium text-[#8A8A8A] tabular-nums">
+                {likedCount}
+              </span>
+            </button>
+          </div>
         </div>
       )}
 
-      {/* Увеличенные верхние вкладки категорий на ПК: ЯНДЕКС */}
+      {/* Верхние вкладки категорий на ПК с жёлтой общей рамкой: ЯНДЕКС */}
       {isYandexCategory && onSelectView && (
-        <div className="hidden md:grid grid-cols-2 bg-[#181818] border-b border-[#2A2A2A] shrink-0">
-          <button
-            type="button"
-            onClick={() => onSelectView({ type: "yandex_wave" })}
-            className={`flex items-center justify-center gap-2.5 px-5 py-4 text-base font-semibold border-r border-[#2A2A2A] transition-colors ${
-              activeView.type === "yandex_wave"
-                ? "bg-[#121212] text-[#FFCC00]"
-                : "bg-[#181818] text-[#8A8A8A] hover:text-[#F5F5F5]"
-            }`}
-          >
-            <Waves size={18} strokeWidth={1.9} />
-            <span>Моя волна</span>
-            <span className="text-sm font-medium text-[#8A8A8A] tabular-nums">
-              {yandexWaveCount}
-            </span>
-          </button>
+        <div className="hidden md:block px-3 pt-3 pb-2 bg-[#121212] shrink-0">
+          <div className="grid grid-cols-2 bg-[#141414] border border-[#FFCC00] rounded-lg overflow-hidden">
+            <button
+              type="button"
+              onClick={() => onSelectView({ type: "yandex_wave" })}
+              className={`flex items-center justify-center gap-2.5 px-5 py-4 text-base font-semibold border-r border-[#FFCC00]/30 transition-colors ${
+                activeView.type === "yandex_wave"
+                  ? "bg-[#1E1E1E] text-[#FFCC00]"
+                  : "bg-[#141414] text-[#8A8A8A] hover:text-[#F5F5F5] hover:bg-[#1A1A1A]"
+              }`}
+            >
+              <Waves size={18} strokeWidth={1.9} />
+              <span>Моя волна</span>
+              <span className="text-sm font-medium text-[#8A8A8A] tabular-nums">
+                {yandexWaveCount}
+              </span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => onSelectView({ type: "yandex_likes" })}
-            className={`flex items-center justify-center gap-2.5 px-5 py-4 text-base font-semibold transition-colors ${
-              activeView.type === "yandex_likes"
-                ? "bg-[#121212] text-[#FFCC00]"
-                : "bg-[#181818] text-[#8A8A8A] hover:text-[#F5F5F5]"
-            }`}
-          >
-            <Music size={18} strokeWidth={1.9} />
-            <span>Мои треки Яндекс</span>
-            <span className="text-sm font-medium text-[#8A8A8A] tabular-nums">
-              {yandexLikesCount}
-            </span>
-          </button>
+            <button
+              type="button"
+              onClick={() => onSelectView({ type: "yandex_likes" })}
+              className={`flex items-center justify-center gap-2.5 px-5 py-4 text-base font-semibold transition-colors ${
+                activeView.type === "yandex_likes"
+                  ? "bg-[#1E1E1E] text-[#FFCC00]"
+                  : "bg-[#141414] text-[#8A8A8A] hover:text-[#F5F5F5] hover:bg-[#1A1A1A]"
+              }`}
+            >
+              <Music size={18} strokeWidth={1.9} />
+              <span>Мои треки Яндекс</span>
+              <span className="text-sm font-medium text-[#8A8A8A] tabular-nums">
+                {yandexLikesCount}
+              </span>
+            </button>
+          </div>
         </div>
       )}
 
-      {/* Заголовок текущего раздела */}
-      {sectionTitle && (
-        <div className="flex items-center justify-between px-4 py-2.5 bg-[#181818] border-b border-[#2A2A2A]">
+      {/* Заголовок показывается только для разделов без верхних вкладок (Друзья / Удалённое) */}
+      {sectionTitle && !isCloudCategory && !isYandexCategory && (
+        <div className="flex items-center justify-between px-4 py-2.5 bg-[#181818] border-b border-[#2A2A2A] shrink-0">
           <span className="text-xs font-medium text-[#FFFFFF] truncate">
             {sectionTitle}
           </span>
@@ -478,33 +510,7 @@ export default function TrackList({
         </div>
       )}
 
-      {/* Верхняя панель «Моей волны» */}
-      {isYandexWaveView && (
-        <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-2.5 bg-[#161616] border-b border-[#2A2A2A]">
-          <button
-            type="button"
-            onClick={onRefreshWave}
-            disabled={isRefreshingWave}
-            className="flex items-center gap-2 px-3.5 py-2 text-xs font-semibold bg-[#FFCC00] text-[#000000] hover:bg-[#FFD633] disabled:opacity-60 transition-colors"
-          >
-            <RefreshCw
-              size={14}
-              className={isRefreshingWave ? "animate-spin" : ""}
-            />
-            <span>
-              {isRefreshingWave
-                ? "Подгружаем 5 свежих треков..."
-                : "🌊 Обновить Волну (+5 треков)"}
-            </span>
-          </button>
-
-          {waveStatusText && (
-            <span className="text-xs text-[#8A8A8A]">{waveStatusText}</span>
-          )}
-        </div>
-      )}
-
-      {/* Список треков или «Удалённое» */}
+      {/* Прокручиваемый список треков или раздел «Удалённое» */}
       <div className="flex-1 overflow-y-auto">
         {showDeletedView ? (
           <DeletedTracksView
@@ -515,29 +521,37 @@ export default function TrackList({
             emptyMessage={emptyMessage}
           />
         ) : tracks.length === 0 ? (
-          <div className="h-full flex items-center justify-center text-sm text-[#8A8A8A] px-6 text-center">
-            {emptyMessage || "Треков пока нет."}
+          <div className="min-h-full flex flex-col items-center justify-center px-6 py-8 text-center">
+            <div className="text-sm text-[#8A8A8A]">
+              {emptyMessage || "Треков пока нет."}
+            </div>
+            {isYandexWaveView && renderWaveRefreshButton()}
           </div>
         ) : (
-          tracks.map((track, idx) => (
-            <TrackRow
-              key={track.id}
-              track={track}
-              index={idx}
-              isActive={currentTrack?.id === track.id}
-              isPlaying={isPlaying}
-              isCached={cachedIds.has(String(track.id))}
-              isDownloading={downloadingIds.has(String(track.id))}
-              isYandexWaveTrack={track.source === "yandex_wave"}
-              isSavingWave={savingWaveIds.has(String(track.id))}
-              accessToken={accessToken}
-              onSelect={onSelectTrack}
-              onToggleLike={onToggleLike}
-              onToggleDownload={onToggleDownload}
-              onRequestCloudDelete={onRequestCloudDelete}
-              onSaveWaveTrack={onSaveWaveTrack}
-            />
-          ))
+          <>
+            {tracks.map((track, idx) => (
+              <TrackRow
+                key={track.id}
+                track={track}
+                index={idx}
+                isActive={currentTrack?.id === track.id}
+                isPlaying={isPlaying}
+                isCached={cachedIds.has(String(track.id))}
+                isDownloading={downloadingIds.has(String(track.id))}
+                isYandexWaveTrack={track.source === "yandex_wave"}
+                isSavingWave={savingWaveIds.has(String(track.id))}
+                accessToken={accessToken}
+                onSelect={onSelectTrack}
+                onToggleLike={onToggleLike}
+                onToggleDownload={onToggleDownload}
+                onRequestCloudDelete={onRequestCloudDelete}
+                onSaveWaveTrack={onSaveWaveTrack}
+              />
+            ))}
+
+            {/* Зелёная кнопка «Обновить Волну (+5 треков)» по центру в самом низу списка */}
+            {isYandexWaveView && renderWaveRefreshButton()}
+          </>
         )}
       </div>
     </main>

@@ -219,14 +219,14 @@ export default function App() {
     }
     if (activeView.type === "yandex_wave") {
       return {
-        title: "ЯНДЕКС · Моя волна",
+        title: null,
         empty:
-          "В «Моей волне» пока нет треков. Нажми «🌊 Обновить Волну (+5 треков)» выше.",
+          "В «Моей волне» пока нет треков. Нажми «Обновить Волну (+5 треков)» ниже.",
       };
     }
     if (activeView.type === "yandex_likes") {
       return {
-        title: "ЯНДЕКС · Мои треки",
+        title: null,
         empty:
           "В разделе «ЯНДЕКС · Мои треки» пока пусто. Сохрани треки из «Моей волны».",
       };
@@ -963,7 +963,13 @@ export default function App() {
   }
 
   return (
-    <div className="fixed inset-0 flex flex-col bg-[#121212] text-[#F5F5F5] overflow-hidden">
+    /*
+      Геометрия макета:
+      • На мобильных (< md): flex-col на весь экран — сверху MobileHeader, в центре TrackList, снизу PlayerBar на всю ширину.
+      • На ПК (md+): md:flex-row h-screen — слева Sidebar (h-full), по центру колонка [TrackList сверху + PlayerBar снизу],
+        справа VolumeBar (h-full), чтобы плеер располагался строго между левым меню и правой громкостью.
+    */
+    <div className="fixed inset-0 h-screen flex flex-col md:flex-row bg-[#121212] text-[#F5F5F5] overflow-hidden">
       <audio
         ref={audio.primaryAudioRef}
         crossOrigin="anonymous"
@@ -972,6 +978,7 @@ export default function App() {
       />
       <audio ref={audio.fallbackAudioRef} preload="auto" playsInline />
 
+      {/* Мобильная шапка (< md) */}
       <MobileHeader
         activeView={activeView}
         onSelectView={handleSelectView}
@@ -989,32 +996,34 @@ export default function App() {
         onOpenMenu={() => setIsMobileMenuOpen(true)}
       />
 
-      <div className="flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden">
-        <Sidebar
-          activeView={activeView}
-          onSelectView={handleSelectView}
-          myCount={myTracks.length}
-          yandexWaveCount={yandexWaveTracks.length}
-          yandexLikesCount={yandexLikesTracks.length}
-          deletedCount={ignoredTracks.length}
-          friends={friends}
-          currentUserName={currentUserName}
-          needsDriveReauth={needsDriveReauth}
-          isReauthingDrive={isReauthingDrive}
-          onReauthDrive={handleReauthDrive}
-          onRefresh={handleHardRefresh}
-          onLogout={handleLogout}
-          isLoading={isLoading}
-          syncEnabled={sync.syncEnabled}
-          isSyncingNow={sync.isSyncingNow}
-          onToggleSyncEnabled={sync.handleToggleSyncEnabled}
-          onSyncNow={sync.handleSyncNow}
-          volume={audio.volume}
-          onToggleMute={audio.handleToggleMute}
-          isMobileOpen={isMobileMenuOpen}
-          onCloseMobile={() => setIsMobileMenuOpen(false)}
-        />
+      {/* Левая боковая панель на всю высоту экрана (на ПК) + выдвижная шторка (на мобильных) */}
+      <Sidebar
+        activeView={activeView}
+        onSelectView={handleSelectView}
+        myCount={myTracks.length}
+        yandexWaveCount={yandexWaveTracks.length}
+        yandexLikesCount={yandexLikesTracks.length}
+        deletedCount={ignoredTracks.length}
+        friends={friends}
+        currentUserName={currentUserName}
+        needsDriveReauth={needsDriveReauth}
+        isReauthingDrive={isReauthingDrive}
+        onReauthDrive={handleReauthDrive}
+        onRefresh={handleHardRefresh}
+        onLogout={handleLogout}
+        isLoading={isLoading}
+        syncEnabled={sync.syncEnabled}
+        isSyncingNow={sync.isSyncingNow}
+        onToggleSyncEnabled={sync.handleToggleSyncEnabled}
+        onSyncNow={sync.handleSyncNow}
+        volume={audio.volume}
+        onToggleMute={audio.handleToggleMute}
+        isMobileOpen={isMobileMenuOpen}
+        onCloseMobile={() => setIsMobileMenuOpen(false)}
+      />
 
+      {/* Центральная колонка: сверху прокручиваемый список треков, снизу плеер (строго между Sidebar и VolumeBar на ПК) */}
+      <div className="flex-1 flex flex-col min-w-0 min-h-0 md:h-full overflow-hidden">
         <TrackList
           tracks={visibleTracks}
           currentTrack={audio.currentTrack}
@@ -1051,39 +1060,40 @@ export default function App() {
           statusMessage={statusMessage}
         />
 
-        <VolumeBar
+        <PlayerBar
+          audioRef={audio.activeAudioProxyRef}
+          track={audio.currentTrack}
+          isPlaying={audio.isPlaying}
+          currentTime={audio.currentTime}
+          duration={audio.duration}
           volume={audio.volume}
-          onChange={audio.setVolume}
+          shuffle={audio.shuffle}
+          repeatMode={audio.repeatMode}
+          accessToken={accessToken}
+          isLyricsOpen={isLyricsOpen}
+          isTrackCached={Boolean(currentTrackKey) && cachedIds.has(currentTrackKey)}
+          isTrackDownloading={
+            Boolean(currentTrackKey) && downloadingIds.has(currentTrackKey)
+          }
+          onTogglePlay={audio.handleTogglePlay}
+          onPrev={audio.handlePrev}
+          onNext={audio.handleNext}
+          onSeek={audio.handleSeek}
+          onSeekCommit={audio.handleSeekCommit}
           onToggleMute={audio.handleToggleMute}
+          onToggleShuffle={() => audio.setShuffle((s) => !s)}
+          onCycleRepeat={audio.cycleRepeat}
+          onToggleLike={handleToggleLike}
+          onToggleDownload={handleToggleDownload}
+          onToggleLyrics={() => setIsLyricsOpen((v) => !v)}
         />
       </div>
 
-      <PlayerBar
-        audioRef={audio.activeAudioProxyRef}
-        track={audio.currentTrack}
-        isPlaying={audio.isPlaying}
-        currentTime={audio.currentTime}
-        duration={audio.duration}
+      {/* Правая вертикальная полоса громкости на всю высоту окна (только ПК) */}
+      <VolumeBar
         volume={audio.volume}
-        shuffle={audio.shuffle}
-        repeatMode={audio.repeatMode}
-        accessToken={accessToken}
-        isLyricsOpen={isLyricsOpen}
-        isTrackCached={Boolean(currentTrackKey) && cachedIds.has(currentTrackKey)}
-        isTrackDownloading={
-          Boolean(currentTrackKey) && downloadingIds.has(currentTrackKey)
-        }
-        onTogglePlay={audio.handleTogglePlay}
-        onPrev={audio.handlePrev}
-        onNext={audio.handleNext}
-        onSeek={audio.handleSeek}
-        onSeekCommit={audio.handleSeekCommit}
+        onChange={audio.setVolume}
         onToggleMute={audio.handleToggleMute}
-        onToggleShuffle={() => audio.setShuffle((s) => !s)}
-        onCycleRepeat={audio.cycleRepeat}
-        onToggleLike={handleToggleLike}
-        onToggleDownload={handleToggleDownload}
-        onToggleLyrics={() => setIsLyricsOpen((v) => !v)}
       />
 
       {isLyricsOpen && audio.currentTrack && (
