@@ -440,7 +440,7 @@ async function _loadCoverInternal(fileId, accessToken) {
         return url;
       }
 
-      if (accessToken) {
+      if (false && accessToken) {
         try {
           const { buffer, contentType } = await fetchDriveFileBuffer(
             fileId,

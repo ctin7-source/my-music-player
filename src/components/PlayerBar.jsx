@@ -186,8 +186,14 @@ export default function PlayerBar({
     const safeDur = Number.isFinite(dur) && dur > 0 ? dur : 0;
     const safeTime = Number.isFinite(time) && time >= 0 ? time : 0;
     const pct = safeDur > 0 ? Math.max(0, Math.min(100, (safeTime / safeDur) * 100)).toFixed(4) : "0.0000";
-    if (fillRef.current) fillRef.current.style.width = `${pct}%`;
-    if (thumbRef.current) thumbRef.current.style.left = `calc(${pct}% - 6px)`;
+    if (fillRef.current) {
+      fillRef.current.style.transition = "none";
+      fillRef.current.style.width = `${pct}%`;
+    }
+    if (thumbRef.current) {
+      thumbRef.current.style.transition = "none";
+      thumbRef.current.style.left = `calc(${pct}% - 6px)`;
+    }
     if (timeTextRef.current) {
       const txt = formatTime(safeTime);
       if (timeTextRef.current.textContent !== txt) timeTextRef.current.textContent = txt;
@@ -203,37 +209,50 @@ export default function PlayerBar({
   }, [track?.id]);
 
   useEffect(() => {
-    if (isPlaying || isDraggingRef.current || performance.now() < commitGuardUntilRef.current) return;
-    const a = getDomAudio();
-    const t = a && Number.isFinite(a.currentTime) && track ? a.currentTime : currentTime;
-    const d = a && Number.isFinite(a.duration) && a.duration > 0 ? a.duration : duration;
-    paintProgress(t, d);
-  }, [isPlaying, currentTime, duration, track?.id, paintProgress]);
+    let raf = 0;
+    let baseMediaTime = 0;
+    let basePerfNow = performance.now();
+    let lastSeenMediaTime = -1;
+    let lastPainted = 0;
 
-  useEffect(() => {
-    if (!isPlaying) return;
-    let raf = 0, lastRaw = -1, stamp = performance.now(), pos = -1;
-    const tick = (now) => {
+    const findAudio = () => {
+      if (typeof document !== "undefined") {
+        const els = document.querySelectorAll("audio");
+        for (const a of els) if (!a.paused && a.src) return a;
+        for (const a of els) if (a.getAttribute("src")) return a;
+      }
+      return audioRef?.current || null;
+    };
+
+    const loop = (now) => {
       if (!isDraggingRef.current && now >= commitGuardUntilRef.current) {
-        const a = getDomAudio();
-        if (a && !a.seeking) {
-          const d = Number.isFinite(a.duration) && a.duration > 0 ? a.duration : duration;
-          const raw = Number.isFinite(a.currentTime) ? a.currentTime : 0;
-          if (raw !== lastRaw) { lastRaw = raw; stamp = now; }
-          let cur = raw;
-          if (!a.paused && a.readyState >= 2) {
-            cur = raw + Math.min(0.25, Math.max(0, (now - stamp) / 1000)) * (a.playbackRate || 1);
+        const a = findAudio();
+        const dur = (a && Number.isFinite(a.duration) && a.duration > 0) ? a.duration : duration;
+        if (a && Number.isFinite(a.currentTime)) {
+          const raw = a.currentTime;
+          if (raw !== lastSeenMediaTime) {
+            lastSeenMediaTime = raw;
+            baseMediaTime = raw;
+            basePerfNow = now;
           }
-          if (d > 0) cur = Math.min(d, cur);
-          if (pos < 0 || Math.abs(cur - pos) > 0.35 || cur >= pos) pos = cur;
-          paintProgress(pos, d);
+          if (!a.paused && !a.seeking && a.readyState >= 2) {
+            const dt = Math.max(0, (now - basePerfNow) / 1000) * (a.playbackRate || 1);
+            let est = baseMediaTime + Math.min(dt, 1.1);
+            if (dur > 0) est = Math.min(dur, est);
+            if (est >= lastPainted || lastPainted - est > 0.4) lastPainted = est;
+            paintProgress(lastPainted, dur);
+          } else {
+            lastPainted = raw;
+            paintProgress(raw, dur);
+          }
         }
       }
-      raf = requestAnimationFrame(tick);
+      raf = requestAnimationFrame(loop);
     };
-    raf = requestAnimationFrame(tick);
+
+    raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [isPlaying, duration, track?.id, paintProgress]);
+  }, [track?.id, duration, audioRef, paintProgress]);
 
   const computeTimeFromClientX = useCallback(
     (clientX) => {

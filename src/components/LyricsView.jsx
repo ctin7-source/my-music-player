@@ -26,8 +26,8 @@ const SCROLL_ANIMATION_DURATION_MS = 450;
 const ACTIVE_LINE_VIEWPORT_RATIO = 0.35;
 const OFFSET_STEP_SEC = 0.5;
 const MAX_OFFSET_SEC = 60;
-const INTRO_MIN_TIME_SEC = 2;
-const INTERLUDE_MIN_TIME_UNTIL_NEXT_SEC = 4;
+const INTRO_MIN_TIME_SEC = 8;
+const INTERLUDE_MIN_TIME_UNTIL_NEXT_SEC = 14;
 const COUNTDOWN_WINDOW_SEC = 3;
 
 const EMPTY_BREAK_STATE = {
@@ -420,19 +420,18 @@ export default function LyricsView({
   const paintDeskProgress = useCallback((time, dur) => {
     const safeDur = Number.isFinite(dur) && dur > 0 ? dur : 0;
     const safeTime = Number.isFinite(time) && time >= 0 ? time : 0;
-    const pct =
-      safeDur > 0 ? Math.max(0, Math.min(100, (safeTime / safeDur) * 100)) : 0;
-    const precisePct = pct.toFixed(3);
-    lastDeskPctRef.current = precisePct;
-
+    const pct = safeDur > 0 ? Math.max(0, Math.min(100, (safeTime / safeDur) * 100)).toFixed(4) : "0.0000";
     if (deskFillRef.current) {
-      deskFillRef.current.style.width = `${precisePct}%`;
+      deskFillRef.current.style.transition = "none";
+      deskFillRef.current.style.width = `${pct}%`;
     }
     if (deskThumbRef.current) {
-      deskThumbRef.current.style.left = `calc(${precisePct}% - 6px)`;
+      deskThumbRef.current.style.transition = "none";
+      deskThumbRef.current.style.left = `calc(${pct}% - 6px)`;
     }
     if (deskTimeTextRef.current) {
-      deskTimeTextRef.current.textContent = formatTime(safeTime);
+      const txt = formatTime(safeTime);
+      if (deskTimeTextRef.current.textContent !== txt) deskTimeTextRef.current.textContent = txt;
     }
   }, []);
 
@@ -441,40 +440,55 @@ export default function LyricsView({
     isDraggingDeskBarRef.current = false;
     lastDeskDragTimeRef.current = null;
     setIsDraggingDeskBar(false);
+    paintDeskProgress(0, duration || 0);
   }, [track?.id]);
 
   useEffect(() => {
-    if (
-      !isPlaying &&
-      !isDraggingDeskBarRef.current &&
-      performance.now() >= deskCommitGuardUntilRef.current
-    ) {
-      const audio = resolveAudio();
-      const liveTime =
-        audio && Number.isFinite(audio.currentTime) && track
-          ? audio.currentTime
-          : currentTime;
-      paintDeskProgress(liveTime, duration);
-    }
-  }, [isPlaying, currentTime, duration, track?.id, audioRef, track, paintDeskProgress]);
+    let raf = 0;
+    let baseMediaTime = 0;
+    let basePerfNow = performance.now();
+    let lastSeenMediaTime = -1;
+    let lastPainted = 0;
 
-  useEffect(() => {
-    if (!isPlaying) return;
-    let rafId = 0;
-    const clock = createSmoothAudioClock();
-    const tick = (now) => {
-      const audio = resolveAudio();
-      if (audio && !isDraggingDeskBarRef.current && now >= deskCommitGuardUntilRef.current && !audio.seeking) {
-        const sample = clock.read(audio, now, duration);
-        paintDeskProgress(sample.time, sample.dur);
-      } else {
-        clock.reset();
+    const findAudio = () => {
+      if (typeof document !== "undefined") {
+        const els = document.querySelectorAll("audio");
+        for (const a of els) if (!a.paused && a.src) return a;
+        for (const a of els) if (a.getAttribute("src")) return a;
       }
-      rafId = requestAnimationFrame(tick);
+      return audioRef?.current || null;
     };
-    rafId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafId);
-  }, [isPlaying, resolveAudio, duration, paintDeskProgress]);
+
+    const loop = (now) => {
+      if (!isDraggingDeskBarRef.current && now >= deskCommitGuardUntilRef.current) {
+        const a = findAudio();
+        const dur = (a && Number.isFinite(a.duration) && a.duration > 0) ? a.duration : duration;
+        if (a && Number.isFinite(a.currentTime)) {
+          const raw = a.currentTime;
+          if (raw !== lastSeenMediaTime) {
+            lastSeenMediaTime = raw;
+            baseMediaTime = raw;
+            basePerfNow = now;
+          }
+          if (!a.paused && !a.seeking && a.readyState >= 2) {
+            const dt = Math.max(0, (now - basePerfNow) / 1000) * (a.playbackRate || 1);
+            let est = baseMediaTime + Math.min(dt, 1.1);
+            if (dur > 0) est = Math.min(dur, est);
+            if (est >= lastPainted || lastPainted - est > 0.4) lastPainted = est;
+            paintDeskProgress(lastPainted, dur);
+          } else {
+            lastPainted = raw;
+            paintDeskProgress(raw, dur);
+          }
+        }
+      }
+      raf = requestAnimationFrame(loop);
+    };
+
+    raf = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(raf);
+  }, [track?.id, duration, audioRef, paintDeskProgress]);
+
   const computeDeskTimeFromClientX = useCallback(
     (clientX) => {
       const el = deskBarTrackRef.current;
