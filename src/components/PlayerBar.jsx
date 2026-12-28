@@ -213,7 +213,7 @@ export default function PlayerBar({
   const isRepeatOne = repeatMode === "one";
 
   return (
-    <footer className="w-full max-w-full overflow-hidden box-border bg-[#141414] border-t border-[#2A2A2A] md:border-t-2 md:border-[#FFCC00]/70 px-3 py-2.5 shrink-0 select-none">
+    <footer className="w-full max-w-full overflow-hidden box-border bg-[#141414] border-t border-[#2A2A2A] px-3 py-2.5 shrink-0 select-none">
       {/*
         Адаптивная раскладка строго в пределах ширины центральной колонки на ПК (между Sidebar и VolumeBar)
         и на всю ширину экрана на мобильных устройствах (< md):

@@ -12,6 +12,10 @@ const MOBILE_MAX_VOLUME_SCALE = 0.82;
 const VOLUME_STORAGE_KEY = "player_volume";
 const MUTED_STORAGE_KEY = "player_muted";
 
+// Реестр подключённых DOM-элементов <audio> -> { audioCtx, sourceNode, gainNode }
+// Предотвращает повторный вызов createMediaElementSource (InvalidStateError) при переподключении / HMR
+const mediaSourceMap = new WeakMap();
+
 /**
  * Определяет мобильное устройство (смартфон/планшет или узкий экран < 768px).
  * На мобильных отключается Web Audio API и ограничивается потолок громкости 0.82.
@@ -266,64 +270,113 @@ export function useAudioEngine({
   }, []);
 
   /**
-   * Web Audio API цепочка (строго для ПК):
-   * Эквалайзер «Поп» (100 Гц +3.5 дБ, 500 Гц -1.5 дБ, 6 кГц +3.5 дБ)
-   * -> DynamicsCompressorNode -> makeupGain (1.25) -> masterGain -> destination.
+   * Безопасно подключает или переиспользует граф Web Audio API для DOM-элемента <audio> (только ПК):
+   * - Перед вызовом createMediaElementSource(audioEl) проверяет mediaSourceMap.has(audioEl),
+   *   переиспользуя существующий контекст и узлы без InvalidStateError;
+   * - Эквалайзер «Поп» (100 Гц +3.5 дБ, 500 Гц -1.5 дБ, 6 кГц +3.5 дБ)
+   *   -> DynamicsCompressorNode -> makeupGain (1.25) -> gainNode -> destination.
    */
-  const ensureDesktopAudioGraph = useCallback(() => {
-    if (isMobileDevice() || useFallbackAudioRef.current) return;
-    const audio = primaryAudioRef.current;
-    if (!audio) return;
+  const ensureWebAudioGraph = useCallback((audioEl) => {
+    if (!audioEl || isMobileDevice() || useFallbackAudioRef.current) return null;
 
     try {
-      if (!audioCtxRef.current) {
-        const AudioContextClass =
-          window.AudioContext || window.webkitAudioContext;
-        if (!AudioContextClass) return;
+      if (mediaSourceMap.has(audioEl)) {
+        const existing = mediaSourceMap.get(audioEl);
+        audioCtxRef.current = existing.audioCtx;
+        masterGainNodeRef.current = existing.gainNode;
 
-        const ctx = new AudioContextClass();
-        const source = ctx.createMediaElementSource(audio);
-
-        const eqLow = ctx.createBiquadFilter();
-        eqLow.type = "lowshelf";
-        eqLow.frequency.value = 100;
-        eqLow.gain.value = 3.5;
-
-        const eqMid = ctx.createBiquadFilter();
-        eqMid.type = "peaking";
-        eqMid.frequency.value = 500;
-        eqMid.Q.value = 1.0;
-        eqMid.gain.value = -1.5;
-
-        const eqHigh = ctx.createBiquadFilter();
-        eqHigh.type = "highshelf";
-        eqHigh.frequency.value = 6000;
-        eqHigh.gain.value = 3.5;
-
-        const compressor = ctx.createDynamicsCompressor();
-        compressor.threshold.value = -24;
-        compressor.knee.value = 30;
-        compressor.ratio = 6;
-        compressor.attack.value = 0.003;
-        compressor.release.value = 0.25;
-
-        const makeupGain = ctx.createGain();
-        makeupGain.gain.value = 1.25;
-
-        const masterGain = ctx.createGain();
-        masterGain.gain.value = isMutedRef.current ? 0 : volumeRef.current;
-
-        source.connect(eqLow);
-        eqLow.connect(eqMid);
-        eqMid.connect(eqHigh);
-        eqHigh.connect(compressor);
-        compressor.connect(makeupGain);
-        makeupGain.connect(masterGain);
-        masterGain.connect(ctx.destination);
-
-        audioCtxRef.current = ctx;
-        masterGainNodeRef.current = masterGain;
+        if (existing.audioCtx.state === "suspended") {
+          existing.audioCtx.resume().catch(() => {});
+        }
+        return existing;
       }
+
+      const AudioContextClass =
+        window.AudioContext || window.webkitAudioContext;
+      if (!AudioContextClass) return null;
+
+      const audioCtx = new AudioContextClass();
+      const sourceNode = audioCtx.createMediaElementSource(audioEl);
+
+      const eqLow = audioCtx.createBiquadFilter();
+      eqLow.type = "lowshelf";
+      eqLow.frequency.value = 100;
+      eqLow.gain.value = 3.5;
+
+      const eqMid = audioCtx.createBiquadFilter();
+      eqMid.type = "peaking";
+      eqMid.frequency.value = 500;
+      eqMid.Q.value = 1.0;
+      eqMid.gain.value = -1.5;
+
+      const eqHigh = audioCtx.createBiquadFilter();
+      eqHigh.type = "highshelf";
+      eqHigh.frequency.value = 6000;
+      eqHigh.gain.value = 3.5;
+
+      const compressor = audioCtx.createDynamicsCompressor();
+      compressor.threshold.value = -24;
+      compressor.knee.value = 30;
+      compressor.ratio = 6;
+      compressor.attack.value = 0.003;
+      compressor.release.value = 0.25;
+
+      const makeupGain = audioCtx.createGain();
+      makeupGain.gain.value = 1.25;
+
+      const gainNode = audioCtx.createGain();
+      gainNode.gain.value = isMutedRef.current ? 0 : volumeRef.current;
+
+      sourceNode.connect(eqLow);
+      eqLow.connect(eqMid);
+      eqMid.connect(eqHigh);
+      eqHigh.connect(compressor);
+      compressor.connect(makeupGain);
+      makeupGain.connect(gainNode);
+      gainNode.connect(audioCtx.destination);
+
+      const graph = { audioCtx, sourceNode, gainNode };
+      mediaSourceMap.set(audioEl, graph);
+
+      audioCtxRef.current = audioCtx;
+      masterGainNodeRef.current = gainNode;
+
+      if (audioCtx.state === "suspended") {
+        audioCtx.resume().catch(() => {});
+      }
+
+      return graph;
+    } catch (err) {
+      console.warn("Web Audio API недоступен, используем нативный <audio>:", err);
+      return null;
+    }
+  }, []);
+
+  const ensureDesktopAudioGraph = useCallback(() => {
+    return ensureWebAudioGraph(primaryAudioRef.current);
+  }, [ensureWebAudioGraph]);
+
+  /**
+   * Применяет громкость с учётом состояния isMuted, 4-секундного fade-out и мобильного потолка 0.82.
+   * Пока isMuted === true, звук полностью выключен независимо от положения ползунка volume.
+   */
+  const applyVolumeWithFade = useCallback(() => {
+    const activeAudio = getActiveAudio();
+    const baseVolume = Math.max(0, Math.min(1, volumeRef.current));
+    const effectivelyMuted = Boolean(isMutedRef.current) || baseVolume === 0;
+    const mobile = isMobileDevice();
+
+    if (
+      !mobile &&
+      !useFallbackAudioRef.current &&
+      primaryAudioRef.current &&
+      (!masterGainNodeRef.current || !audioCtxRef.current) &&
+      mediaSourceMap.has(primaryAudioRef.current)
+    ) {
+      const existing = mediaSourceMap.get(primaryAudioRef.current);
+      audioCtxRef.current = existing.audioCtx;
+      masterGainNodeRef.current = existing.gainNode;
+    }
 
       if (audioCtxRef.current.state === "suspended") {
         audioCtxRef.current.resume().catch(() => {});
