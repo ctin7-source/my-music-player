@@ -9,7 +9,7 @@ import {
   saveUserSession,
 } from "./lib/googleDrive";
 import {
-  downloadAndCacheAudio,
+  downloadAndCacheTrack,
   getAllCachedTrackIds,
   removeCachedAudio,
   requestPersistentStorage,
@@ -85,7 +85,7 @@ export default function App() {
     return { ...s, userEmail: validEmail };
   }, []);
 
-  // Авторизация и профиль (без фонового OAuth и без навязчивого баннера Диска)
+  // Авторизация и профиль (без фонового OAuth и без верхнего баннера авторизации Диска)
   const [authStatus, setAuthStatus] = useState(() =>
     initialSession.userEmail ? "allowed" : "unauthenticated"
   );
@@ -99,7 +99,6 @@ export default function App() {
   const [allowedUsers, setAllowedUsers] = useState(() =>
     readJsonFromStorage(OFFLINE_USERS_KEY, [])
   );
-  // Появляется ТОЛЬКО если приватный файл вернул 401/403 после всех резервных ссылок
   const [needsDriveReauth, setNeedsDriveReauth] = useState(false);
   const [isReauthingDrive, setIsReauthingDrive] = useState(false);
 
@@ -704,6 +703,10 @@ export default function App() {
     }
   }, []);
 
+  /**
+   * Скачивание трека на устройство через авторизованный Google Drive API (downloadAndCacheTrack)
+   * без ошибок 403/CORS и без верхнего баннера авторизации; повторный клик удаляет трек из IndexedDB.
+   */
   const handleToggleDownload = useCallback(
     async (track) => {
       if (!track) return;
@@ -734,17 +737,17 @@ export default function App() {
       setDownloadingIds((prev) => new Set(prev).add(trackKey));
 
       try {
-        await downloadAndCacheAudio(trackKey, track.drive_audio_id, accessToken);
+        await downloadAndCacheTrack(trackKey, track.drive_audio_id, accessToken, {
+          ownerEmail: resolveOwnerEmail(),
+          onTokenUpdated: (freshToken) => {
+            setAccessToken(freshToken);
+            setNeedsDriveReauth(false);
+          },
+          allowAuthPrompt: true,
+        });
         setCachedIds((prev) => new Set(prev).add(trackKey));
       } catch (err) {
-        if (err?.message === "DRIVE_PRIVATE_ACCESS_DENIED") {
-          setNeedsDriveReauth(true);
-          setStatusMessage(
-            "Этот приватный файл требует входа в Google Диск для скачивания."
-          );
-        } else {
-          setStatusMessage("Ошибка скачивания: " + (err?.message || String(err)));
-        }
+        setStatusMessage("Ошибка скачивания: " + (err?.message || String(err)));
       } finally {
         setDownloadingIds((prev) => {
           const next = new Set(prev);
@@ -753,7 +756,7 @@ export default function App() {
         });
       }
     },
-    [cachedIds, downloadingIds, accessToken, audio]
+    [cachedIds, downloadingIds, accessToken, resolveOwnerEmail, audio]
   );
 
   const handleRequestCloudDelete = useCallback(
@@ -1038,7 +1041,7 @@ export default function App() {
           isLoadingIgnored={isLoadingIgnored}
           restoringIgnoredIds={restoringIgnoredIds}
           onRestoreIgnoredTrack={handleRestoreIgnoredTrack}
-          needsDriveReauth={needsDriveReauth}
+          needsDriveReauth={false}
           isReauthingDrive={isReauthingDrive}
           onReauthDrive={handleReauthDrive}
           onSelectTrack={audio.handleSelectTrack}

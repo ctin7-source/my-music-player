@@ -1,4 +1,9 @@
-import { detectAudioMimeType, fetchDriveFileBuffer } from "./googleDrive";
+import {
+  detectAudioMimeType,
+  fetchDriveFileBuffer,
+  getSavedSession,
+  requestGoogleToken,
+} from "./googleDrive";
 
 const IDB_NAME = "music-player-offline-db";
 const IDB_VERSION = 1;
@@ -11,8 +16,8 @@ let dbPromise = null;
 let persistGranted = false;
 
 /**
- * Возвращает список прямых/резервных ссылок Google Drive для воспроизведения
- * и скачивания без требования браузерного OAuth-токена.
+ * Возвращает список прямых/резервных ссылок Google Drive для потокового воспроизведения
+ * через тег <audio> без требования браузерного OAuth-токена.
  */
 export function getDirectDriveAudioUrls(driveFileId) {
   if (!driveFileId) return [];
@@ -230,8 +235,53 @@ export async function getCachedAudioIds() {
 }
 
 /**
- * Пытается скачать аудио Blob напрямую по резервным ссылкам Google Drive без OAuth-токена.
- * Возвращает { blob, mimeType } при успехе или null, если файл приватный / заблокирован CORS.
+ * Скачивает аудиофайл через официальный CORS-совместимый Google Drive API v3
+ * (`https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`) с Bearer-токеном.
+ */
+export async function fetchAuthorizedDriveAudioBlob(fileId, accessToken) {
+  if (!fileId || !accessToken) {
+    throw new Error("AUTH_REQUIRED");
+  }
+
+  const apiUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
+    fileId
+  )}?alt=media`;
+
+  const res = await fetch(apiUrl, {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+    },
+  });
+
+  if (res.status === 401 || res.status === 403) {
+    throw new Error("AUTH_EXPIRED");
+  }
+
+  if (!res.ok) {
+    throw new Error(`Ошибка Google Drive API (${res.status})`);
+  }
+
+  const contentType = (res.headers.get("Content-Type") || "").toLowerCase();
+  if (contentType.includes("text/html")) {
+    throw new Error("AUTH_EXPIRED");
+  }
+
+  const buffer = await res.arrayBuffer();
+  if (!buffer || buffer.byteLength === 0) {
+    throw new Error("Получен пустой аудиофайл с Google Диска");
+  }
+
+  const mimeType = detectAudioMimeType(buffer, contentType);
+  return {
+    blob: new Blob([buffer], { type: mimeType }),
+    mimeType,
+  };
+}
+
+/**
+ * Пытается скачать аудио Blob по прямым ссылкам Google Drive без OAuth-токена.
+ * Используется только как резерв, когда интерактивный запрос токена отключён.
  */
 export async function fetchDirectDriveAudioBlob(driveAudioId) {
   const urls = getDirectDriveAudioUrls(driveAudioId);
@@ -240,7 +290,6 @@ export async function fetchDirectDriveAudioBlob(driveAudioId) {
       const res = await fetch(url);
       if (!res.ok) continue;
       const contentType = (res.headers.get("Content-Type") || "").toLowerCase();
-      // Если Google Drive вернул HTML-страницу входа (приватный файл) — пропускаем
       if (contentType.includes("text/html")) continue;
       const buffer = await res.arrayBuffer();
       if (!buffer || buffer.byteLength === 0) continue;
@@ -257,61 +306,97 @@ export async function fetchDirectDriveAudioBlob(driveAudioId) {
 }
 
 /**
- * Скачивает аудиофайл в постоянное хранилище IndexedDB:
- * 1) Сначала всегда пробует прямые/резервные ссылки Google Drive без OAuth-токена;
- * 2) Если они недоступны (приватный файл или CORS) и есть accessToken — использует Drive API;
- * 3) Если доступа нет (401/403) — выбрасывает DRIVE_PRIVATE_ACCESS_DENIED.
+ * Скачивает трек на устройство в постоянное хранилище IndexedDB по клику пользователя:
+ * 1) Сразу использует официальный Google Drive API (`drive/v3/files/{id}?alt=media` с `Authorization: Bearer ...`),
+ *    чтобы избежать красных ошибок 403 Forbidden и CORS от `drive.google.com/uc` в консоли;
+ * 2) Если токена нет или он истёк (401/403) — автоматически запрашивает свежий токен
+ *    в рамках этого клика пользователя и сразу повторяет скачивание, чтобы оно срабатывало с первого раза.
  */
-export async function downloadAndCacheAudio(trackId, driveAudioId, accessToken) {
+export async function downloadAndCacheTrack(
+  trackId,
+  driveAudioId,
+  accessToken,
+  { ownerEmail = "", onTokenUpdated = null, allowAuthPrompt = true } = {}
+) {
   if (!trackId || !driveAudioId) {
     throw new Error("Не указан ID трека или файла на Google Диске");
   }
 
   await requestPersistentStorage();
 
-  // 1. Сначала пробуем прямые ссылки без OAuth
+  const savedSession = getSavedSession();
+  let activeToken = accessToken || savedSession.accessToken || null;
+  const emailHint = ownerEmail || savedSession.userEmail || "";
+
+  // 1. Если токен уже есть — сразу качаем через официальный Google Drive API без 403/CORS
+  if (activeToken) {
+    try {
+      const { blob, mimeType } = await fetchAuthorizedDriveAudioBlob(
+        driveAudioId,
+        activeToken
+      );
+      await saveCachedAudio(trackId, blob, mimeType);
+      return blob;
+    } catch (err) {
+      if (err?.message !== "AUTH_EXPIRED" && err?.message !== "AUTH_REQUIRED") {
+        throw err;
+      }
+      // Токен истёк — запросим свежий ниже в рамках клика пользователя
+      activeToken = null;
+    }
+  }
+
+  // 2. Если токена нет (или он истёк) — запрашиваем токен по клику пользователя и качаем через Drive API
+  if (allowAuthPrompt) {
+    const freshToken = await requestGoogleToken({
+      prompt: "select_account",
+      hint: emailHint,
+      timeoutMs: 60_000,
+    });
+
+    if (onTokenUpdated) {
+      onTokenUpdated(freshToken);
+    }
+
+    const { blob, mimeType } = await fetchAuthorizedDriveAudioBlob(
+      driveAudioId,
+      freshToken
+    );
+    await saveCachedAudio(trackId, blob, mimeType);
+    return blob;
+  }
+
+  // 3. Неинтерактивный резерв (если allowAuthPrompt === false)
   const direct = await fetchDirectDriveAudioBlob(driveAudioId);
   if (direct) {
     await saveCachedAudio(trackId, direct.blob, direct.mimeType);
     return direct.blob;
   }
 
-  // 2. Фоллбэк на OAuth API (только если токен уже есть, без автоматических всплывающих окон)
-  if (!accessToken) {
-    throw new Error("DRIVE_PRIVATE_ACCESS_DENIED");
-  }
-
-  try {
-    const { buffer, contentType } = await fetchDriveFileBuffer(
-      driveAudioId,
-      accessToken
-    );
-    const mimeType = detectAudioMimeType(buffer, contentType);
-    const blob = new Blob([buffer], { type: mimeType });
-    await saveCachedAudio(trackId, blob, mimeType);
-    return blob;
-  } catch (err) {
-    const msg = String(err?.message || "");
-    if (
-      msg === "AUTH_REQUIRED" ||
-      msg === "AUTH_EXPIRED" ||
-      msg.includes("401") ||
-      msg.includes("403")
-    ) {
-      throw new Error("DRIVE_PRIVATE_ACCESS_DENIED");
-    }
-    throw err;
-  }
+  throw new Error("DRIVE_PRIVATE_ACCESS_DENIED");
 }
 
+// Совместимый алиас для существующих импортов
+export const downloadAndCacheAudio = downloadAndCacheTrack;
+
 /**
- * Возвращает blob: URL для воспроизведения трека (IndexedDB -> прямые ссылки -> OAuth при наличии токена).
+ * Возвращает blob: URL для воспроизведения трека (IndexedDB -> Drive API при наличии токена -> прямые ссылки).
  */
 export async function getAudioObjectUrl(trackId, driveAudioId, accessToken) {
   if (trackId) {
     const localBlob = await getCachedAudio(trackId);
     if (localBlob) {
       return URL.createObjectURL(localBlob);
+    }
+  }
+
+  const token = accessToken || getSavedSession().accessToken || null;
+  if (driveAudioId && token) {
+    try {
+      const { blob } = await fetchAuthorizedDriveAudioBlob(driveAudioId, token);
+      return URL.createObjectURL(blob);
+    } catch {
+      // Переходим к резервному варианту
     }
   }
 
@@ -322,30 +407,7 @@ export async function getAudioObjectUrl(trackId, driveAudioId, accessToken) {
     }
   }
 
-  if (!accessToken) {
-    throw new Error("DRIVE_PRIVATE_ACCESS_DENIED");
-  }
-
-  try {
-    const { buffer, contentType } = await fetchDriveFileBuffer(
-      driveAudioId,
-      accessToken
-    );
-    const mimeType = detectAudioMimeType(buffer, contentType);
-    const blob = new Blob([buffer], { type: mimeType });
-    return URL.createObjectURL(blob);
-  } catch (err) {
-    const msg = String(err?.message || "");
-    if (
-      msg === "AUTH_REQUIRED" ||
-      msg === "AUTH_EXPIRED" ||
-      msg.includes("401") ||
-      msg.includes("403")
-    ) {
-      throw new Error("DRIVE_PRIVATE_ACCESS_DENIED");
-    }
-    throw err;
-  }
+  throw new Error("DRIVE_PRIVATE_ACCESS_DENIED");
 }
 
 function coverKey(fileId) {
@@ -357,8 +419,8 @@ const coverMemoryUrls = new Map();
 /**
  * Возвращает URL обложки трека:
  * 1) Из памяти или Cache API;
- * 2) Если в кэше нет — пробует прямую ссылку Google Drive (без требования OAuth);
- * 3) При наличии токена — кэширует через Drive API.
+ * 2) При наличии токена — кэширует через Drive API;
+ * 3) Иначе — прямая ссылка миниатюры Google Drive без требования OAuth.
  */
 export async function getCoverObjectUrl(fileId, accessToken) {
   if (!fileId) return null;
@@ -405,7 +467,6 @@ export async function getCoverObjectUrl(fileId, accessToken) {
     }
   }
 
-  // Прямая ссылка миниатюры Google Drive (работает в <img> без OAuth-токена)
   const directCover = getDirectDriveCoverUrls(fileId)[0] || null;
   if (directCover) {
     coverMemoryUrls.set(fileId, directCover);
