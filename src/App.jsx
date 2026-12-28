@@ -192,8 +192,6 @@ export default function App() {
   );
   const [isReauthingDrive, setIsReauthingDrive] = useState(false);
 
-  // Мобильные всплывающие панели
-  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   // Мобильная шторка бокового меню
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
