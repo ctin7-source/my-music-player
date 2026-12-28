@@ -79,7 +79,7 @@ function readSavedMuted() {
 /**
  * Аудиодвижок плеера:
  * - primaryAudioRef + fallbackAudioRef (прямые ссылки Google Drive + авторизованный Drive API резерв);
- * - Web Audio API (эквалайзер «Поп» + компрессор только для ПК);
+ * - Web Audio API (эквалайзер «Поп» + компрессор только для ПК с защитой через WeakMap);
  * - раздельные состояния volume (0..1) и isMuted (true/false): при Mute ползунок остаётся на своей позиции
  *   и может свободно двигаться в тишине, меняя целевой уровень громкости;
  * - потолок громкости 0.82 на телефоне и плавный fade-out за 4 секунды до конца;
@@ -317,7 +317,7 @@ export function useAudioEngine({
       const compressor = audioCtx.createDynamicsCompressor();
       compressor.threshold.value = -24;
       compressor.knee.value = 30;
-      compressor.ratio = 6;
+      compressor.ratio.value = 6;
       compressor.attack.value = 0.003;
       compressor.release.value = 0.25;
 
@@ -366,6 +366,7 @@ export function useAudioEngine({
     const effectivelyMuted = Boolean(isMutedRef.current) || baseVolume === 0;
     const mobile = isMobileDevice();
 
+    // Восстанавливаем ссылки на Web Audio граф из WeakMap (например, после перерендера / HMR)
     if (
       !mobile &&
       !useFallbackAudioRef.current &&
@@ -377,24 +378,6 @@ export function useAudioEngine({
       audioCtxRef.current = existing.audioCtx;
       masterGainNodeRef.current = existing.gainNode;
     }
-
-      if (audioCtxRef.current.state === "suspended") {
-        audioCtxRef.current.resume().catch(() => {});
-      }
-    } catch (err) {
-      console.warn("Web Audio API недоступен, используем нативный <audio>:", err);
-    }
-  }, []);
-
-  /**
-   * Применяет громкость с учётом состояния isMuted, 4-секундного fade-out и мобильного потолка 0.82.
-   * Пока isMuted === true, звук полностью выключен независимо от положения ползунка volume.
-   */
-  const applyVolumeWithFade = useCallback(() => {
-    const activeAudio = getActiveAudio();
-    const baseVolume = Math.max(0, Math.min(1, volumeRef.current));
-    const effectivelyMuted = Boolean(isMutedRef.current) || baseVolume === 0;
-    const mobile = isMobileDevice();
 
     let fadeFactor = 1;
     if (activeAudio) {
