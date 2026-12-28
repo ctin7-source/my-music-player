@@ -11,7 +11,6 @@ import {
 import { getCoverObjectUrl } from "../lib/mediaCache";
 import DeletedTracksView from "./DeletedTracksView";
 
-// Параметры двухуровневого удержания на белой/серой кнопке скачивания (!isCached)
 const HOLD_DELETE_MS = 800;
 const HOLD_VISUAL_DELAY_MS = 120;
 const HOLD_CLICK_CANCEL_MS = 220;
@@ -19,23 +18,11 @@ const HOLD_MOVE_THRESHOLD_PX = 10;
 const HOLD_RING_RADIUS = 14;
 const HOLD_RING_CIRCUMFERENCE = 2 * Math.PI * HOLD_RING_RADIUS;
 
-/**
- * Проверяет, относится ли трек к YouTube (для обрезки чёрных леттербокс-полос у старых превью 4:3).
- */
 function isYouTubeSource(source) {
   const normalized = (source || "").trim().toLowerCase();
   return !normalized || normalized === "youtube";
 }
 
-/**
- * Одна строка трека в списке:
- * - Порядковый номер слева (выделяется жёлтым #FFCC00 для активного трека);
- * - Строго квадратная обложка (с приближением scale-[1.35] для YouTube-превью);
- * - Название и исполнитель;
- * - Опциональная кнопка «Сохранить» для «Моей волны»;
- * - Двухуровневая кнопка скачивания (клик — офлайн-кэш, удержание 800 мс на !isCached — удаление из облака);
- * - Кнопка лайка (❤️).
- */
 function TrackRow({
   track,
   index,
@@ -60,7 +47,6 @@ function TrackRow({
   const holdStartPosRef = useRef({ x: 0, y: 0 });
   const suppressNextClickRef = useRef(false);
 
-  // Загружаем обложку трека из кэша или Google Диска
   useEffect(() => {
     let active = true;
     setCoverUrl(null);
@@ -74,7 +60,6 @@ function TrackRow({
     };
   }, [track.drive_cover_id, accessToken]);
 
-  // Отменяет активную круговую анимацию удержания
   const cancelHoldAnimation = useCallback(() => {
     if (holdRafRef.current !== null) {
       cancelAnimationFrame(holdRafRef.current);
@@ -89,14 +74,12 @@ function TrackRow({
     return () => cancelHoldAnimation();
   }, [cancelHoldAnimation]);
 
-  // Сбрасываем удержание, если статус кэширования/загрузки трека изменился
   useEffect(() => {
     if (isCached || isDownloading) {
       cancelHoldAnimation();
     }
   }, [isCached, isDownloading, cancelHoldAnimation]);
 
-  // Начало удержания на белой/серой кнопке скачивания (!isCached)
   const handleDownloadPointerDown = (e) => {
     e.stopPropagation();
     suppressNextClickRef.current = false;
@@ -133,7 +116,6 @@ function TrackRow({
     holdRafRef.current = requestAnimationFrame(tick);
   };
 
-  // Отменяем удержание, если палец или курсор сместился
   const handleDownloadPointerMove = (e) => {
     if (!holdStartTimeRef.current || holdPointerIdRef.current !== e.pointerId) {
       return;
@@ -146,7 +128,6 @@ function TrackRow({
     }
   };
 
-  // Завершение удержания раньше 800 мс: короткий клик сработает только если отпустили быстро
   const handleDownloadPointerUp = (e) => {
     e.stopPropagation();
     if (!holdStartTimeRef.current) return;
@@ -165,7 +146,6 @@ function TrackRow({
     cancelHoldAnimation();
   };
 
-  // Короткий клик по кнопке скачивания
   const handleDownloadClick = (e) => {
     e.stopPropagation();
     if (suppressNextClickRef.current) {
@@ -188,7 +168,7 @@ function TrackRow({
           : "bg-[#121212] hover:bg-[#181818] text-[#F5F5F5]"
       }`}
     >
-      {/* Порядковый номер трека (прижат ближе к левому краю для экономии ширины под названия) */}
+      {/* Порядковый номер трека */}
       <div
         className={`w-5 sm:w-6 text-right text-xs tabular-nums shrink-0 ${
           isActive ? "text-[#FFCC00] font-bold" : "text-[#8A8A8A]"
@@ -220,7 +200,7 @@ function TrackRow({
         )}
       </div>
 
-      {/* Название трека и исполнитель */}
+      {/* Название и исполнитель */}
       <div className="min-w-0 flex-1">
         <div
           className={`text-sm font-medium truncate ${
@@ -232,7 +212,7 @@ function TrackRow({
         <div className="text-xs text-[#8A8A8A] truncate">{track.artist}</div>
       </div>
 
-      {/* Кнопка «Сохранить» для треков из Яндекс «Моей волны» */}
+      {/* Кнопка «Сохранить» для «Моей волны» */}
       {isYandexWaveTrack && onSaveWaveTrack && (
         <button
           type="button"
@@ -288,7 +268,6 @@ function TrackRow({
             : "text-[#8A8A8A] hover:text-[#FFFFFF]"
         }`}
       >
-        {/* Круговой SVG-индикатор прогресса удержания 800 мс */}
         {holdProgress > 0 && (
           <svg
             viewBox="0 0 36 36"
@@ -370,8 +349,8 @@ export default function TrackList({
   isLoadingIgnored = false,
   restoringIgnoredIds = new Set(),
   onRestoreIgnoredTrack,
-  needsDriveReauth,
-  isReauthingDrive,
+  needsDriveReauth = false,
+  isReauthingDrive = false,
   onReauthDrive,
   onSelectTrack,
   onToggleLike,
@@ -396,39 +375,38 @@ export default function TrackList({
         </div>
       )}
 
-      {/* Плашка обновления токена Google Диска */}
+      {/* Показывается ТОЛЬКО если приватный файл вернул 401/403 после всех резервных ссылок */}
       {needsDriveReauth && (
         <div className="flex items-center justify-between gap-3 px-4 py-2.5 bg-[#181818] border-b border-[#2A2A2A]">
           <span className="text-xs text-[#F5F5F5]">
-            Доступ к Google Диску истёк — кэшированные треки работают, для новых
-            обнови вход.
+            Для приватного файла друга требуется вход в Google Диск.
           </span>
           <button
             type="button"
             onClick={onReauthDrive}
             disabled={isReauthingDrive}
-            className="px-3 py-1.5 text-xs font-medium bg-[#FFCC00] text-[#000000] hover:bg-[#FFD633] disabled:opacity-50 shrink-0 transition-colors"
+            className="px-3 py-1.5 text-xs font-semibold bg-[#FFCC00] text-[#000000] hover:bg-[#FFD633] disabled:opacity-50 shrink-0 transition-colors"
           >
-            {isReauthingDrive ? "Подключение..." : "Обновить доступ"}
+            {isReauthingDrive ? "Подключение..." : "Войти в Google Диск"}
           </button>
         </div>
       )}
 
-      {/* Десктопные подвкладки внутри категории «Облачный диск» (на мобильном они в MobileHeader) */}
+      {/* Увеличенные верхние вкладки категорий на ПК: Облачный диск */}
       {isCloudCategory && onSelectView && (
         <div className="hidden md:grid grid-cols-2 bg-[#181818] border-b border-[#2A2A2A] shrink-0">
           <button
             type="button"
             onClick={() => onSelectView({ type: "my" })}
-            className={`flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-medium border-r border-[#2A2A2A] transition-colors ${
+            className={`flex items-center justify-center gap-2.5 px-5 py-4 text-base font-semibold border-r border-[#2A2A2A] transition-colors ${
               activeView.type === "my"
                 ? "bg-[#121212] text-[#FFCC00]"
                 : "bg-[#181818] text-[#8A8A8A] hover:text-[#F5F5F5]"
             }`}
           >
-            <Music size={14} strokeWidth={1.75} />
+            <Music size={18} strokeWidth={1.9} />
             <span>Мои треки</span>
-            <span className="text-[11px] text-[#8A8A8A] tabular-nums">
+            <span className="text-sm font-medium text-[#8A8A8A] tabular-nums">
               {myCount}
             </span>
           </button>
@@ -436,36 +414,36 @@ export default function TrackList({
           <button
             type="button"
             onClick={() => onSelectView({ type: "liked" })}
-            className={`flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-medium transition-colors ${
+            className={`flex items-center justify-center gap-2.5 px-5 py-4 text-base font-semibold transition-colors ${
               activeView.type === "liked"
                 ? "bg-[#121212] text-[#FFCC00]"
                 : "bg-[#181818] text-[#8A8A8A] hover:text-[#F5F5F5]"
             }`}
           >
-            <Heart size={14} strokeWidth={1.75} />
+            <Heart size={18} strokeWidth={1.9} />
             <span>Любимое</span>
-            <span className="text-[11px] text-[#8A8A8A] tabular-nums">
+            <span className="text-sm font-medium text-[#8A8A8A] tabular-nums">
               {likedCount}
             </span>
           </button>
         </div>
       )}
 
-      {/* Десктопные подвкладки внутри категории «ЯНДЕКС» (на мобильном они в MobileHeader) */}
+      {/* Увеличенные верхние вкладки категорий на ПК: ЯНДЕКС */}
       {isYandexCategory && onSelectView && (
         <div className="hidden md:grid grid-cols-2 bg-[#181818] border-b border-[#2A2A2A] shrink-0">
           <button
             type="button"
             onClick={() => onSelectView({ type: "yandex_wave" })}
-            className={`flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-medium border-r border-[#2A2A2A] transition-colors ${
+            className={`flex items-center justify-center gap-2.5 px-5 py-4 text-base font-semibold border-r border-[#2A2A2A] transition-colors ${
               activeView.type === "yandex_wave"
                 ? "bg-[#121212] text-[#FFCC00]"
                 : "bg-[#181818] text-[#8A8A8A] hover:text-[#F5F5F5]"
             }`}
           >
-            <Waves size={14} strokeWidth={1.75} />
+            <Waves size={18} strokeWidth={1.9} />
             <span>Моя волна</span>
-            <span className="text-[11px] text-[#8A8A8A] tabular-nums">
+            <span className="text-sm font-medium text-[#8A8A8A] tabular-nums">
               {yandexWaveCount}
             </span>
           </button>
@@ -473,22 +451,22 @@ export default function TrackList({
           <button
             type="button"
             onClick={() => onSelectView({ type: "yandex_likes" })}
-            className={`flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-medium transition-colors ${
+            className={`flex items-center justify-center gap-2.5 px-5 py-4 text-base font-semibold transition-colors ${
               activeView.type === "yandex_likes"
                 ? "bg-[#121212] text-[#FFCC00]"
                 : "bg-[#181818] text-[#8A8A8A] hover:text-[#F5F5F5]"
             }`}
           >
-            <Music size={14} strokeWidth={1.75} />
+            <Music size={18} strokeWidth={1.9} />
             <span>Мои треки Яндекс</span>
-            <span className="text-[11px] text-[#8A8A8A] tabular-nums">
+            <span className="text-sm font-medium text-[#8A8A8A] tabular-nums">
               {yandexLikesCount}
             </span>
           </button>
         </div>
       )}
 
-      {/* Компактный заголовок текущего раздела */}
+      {/* Заголовок текущего раздела */}
       {sectionTitle && (
         <div className="flex items-center justify-between px-4 py-2.5 bg-[#181818] border-b border-[#2A2A2A]">
           <span className="text-xs font-medium text-[#FFFFFF] truncate">
@@ -500,7 +478,7 @@ export default function TrackList({
         </div>
       )}
 
-      {/* Верхняя панель «Моей волны» с кнопкой запроса +5 свежих треков */}
+      {/* Верхняя панель «Моей волны» */}
       {isYandexWaveView && (
         <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-2.5 bg-[#161616] border-b border-[#2A2A2A]">
           <button
@@ -526,7 +504,7 @@ export default function TrackList({
         </div>
       )}
 
-      {/* Прокручиваемое содержимое: либо «Удалённое», либо список треков */}
+      {/* Список треков или «Удалённое» */}
       <div className="flex-1 overflow-y-auto">
         {showDeletedView ? (
           <DeletedTracksView

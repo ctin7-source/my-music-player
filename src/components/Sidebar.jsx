@@ -8,20 +8,21 @@ import {
   LogOut,
   LogIn,
   ArrowLeftRight,
-  ArrowLeft,
   Volume2,
   VolumeX,
   Trash2,
-  ChevronRight,
+  ChevronUp,
+  ChevronDown,
 } from "lucide-react";
 
 /**
- * Содержимое бокового / выдвижного меню по макетам Krita:
- * - Без верхней шапки профиля и кнопки ✕ (на телефоне шторка закрывается тапом по тёмной области справа).
- * - Две крупные кнопки-карточки: «Облачный диск» (YouTube) и «ЯНДЕКС» (#FFCC00).
- * - Пункт «🗑 Удалённое» со счётчиком чёрного списка.
- * - Кнопка «ДРУЗЬЯ» внизу меню, плавно раскрывающая панель друзей поверх карточек разделов.
- * - Крупная нижняя кнопка «Выйти · Имя».
+ * Содержимое бокового / выдвижного меню:
+ * - Единый минималистичный стиль карточек «Облачный диск» и «ЯНДЕКС» (чистые иконки без квадратных рамок,
+ *   тёмный фон bg-[#121212], жёлтая рамка и иконка у активной карточки);
+ * - Пункт «🗑 Удалённое» со счётчиком чёрного списка;
+ * - Кнопка «ДРУЗЬЯ» с плавно раскрывающейся панелью и стрелкой ChevronUp/ChevronDown (без «Назад к разделам»);
+ * - Кнопка «Войти в Google Диск» скрыта при обычной работе и появляется только при 401/403 приватного файла;
+ * - Крупная нижняя кнопка «Выйти».
  */
 function SidebarContent({
   activeView = { type: "my" },
@@ -32,8 +33,8 @@ function SidebarContent({
   deletedCount = 0,
   friends = [],
   currentUserName,
-  needsDriveReauth,
-  isReauthingDrive,
+  needsDriveReauth = false,
+  isReauthingDrive = false,
   onReauthDrive,
   onRefresh,
   onLogout,
@@ -52,7 +53,6 @@ function SidebarContent({
     () => activeView.type === "friend"
   );
 
-  // Синхронизируем состояние панели друзей, если внешний раздел переключили на друга
   useEffect(() => {
     if (activeView.type === "friend") {
       setIsFriendsPanelOpen(true);
@@ -82,7 +82,6 @@ function SidebarContent({
 
   const handleOpenYandex = () => {
     setIsFriendsPanelOpen(false);
-    // Если уже в одном из подразделов Яндекса — сохраняем его, иначе открываем «Мою волну» (или «Мои треки Яндекс»)
     if (activeView.type === "yandex_likes") {
       handleSelect({ type: "yandex_likes" });
     } else if (yandexWaveCount > 0 || yandexLikesCount === 0) {
@@ -96,7 +95,7 @@ function SidebarContent({
     <div className="flex flex-col justify-between h-full bg-[#181818] text-[#F5F5F5]">
       {/* Основная область с плавно выезжающей панелью друзей поверх карточек разделов */}
       <div className="relative flex-1 min-h-0 overflow-hidden">
-        {/* Базовый слой: две крупные карточки «Облачный диск» и «ЯНДЕКС» + «Удалённое» */}
+        {/* Базовый слой: две карточки в едином тёмном стиле + «Удалённое» */}
         <div
           className={`h-full overflow-y-auto p-3 flex flex-col gap-2.5 transition-all duration-300 ease-out ${
             isFriendsPanelOpen
@@ -104,26 +103,22 @@ function SidebarContent({
               : "opacity-100 scale-100"
           }`}
         >
-          {/* Карточка 1: Облачный диск (YouTube-библиотека) */}
+          {/* Карточка 1: Облачный диск (чистая иконка без квадратной подложки) */}
           <button
             type="button"
             onClick={handleOpenCloudDisk}
-            className={`w-full flex flex-col justify-between gap-3 p-4 text-left border transition-colors ${
+            className={`w-full flex flex-col justify-between gap-3 p-4 text-left bg-[#121212] border transition-colors ${
               isCloudActive
-                ? "bg-[#121212] border-[#FFCC00] text-[#FFFFFF]"
-                : "bg-[#141414] border-[#2A2A2A] text-[#E5E5E5] hover:bg-[#1E1E1E] hover:border-[#3A3A3A]"
+                ? "border-[#FFCC00]"
+                : "border-[#2A2A2A] hover:border-[#3A3A3A] hover:bg-[#161616]"
             }`}
           >
             <div className="flex items-center justify-between gap-2 w-full">
-              <div
-                className={`w-9 h-9 flex items-center justify-center border ${
-                  isCloudActive
-                    ? "bg-[#1E1E1E] border-[#FFCC00]/60 text-[#FFCC00]"
-                    : "bg-[#181818] border-[#2A2A2A] text-[#F5F5F5]"
-                }`}
-              >
-                <Cloud size={18} strokeWidth={1.75} />
-              </div>
+              <Cloud
+                size={22}
+                strokeWidth={1.75}
+                className={isCloudActive ? "text-[#FFCC00]" : "text-white"}
+              />
               <span className="px-2 py-0.5 text-xs font-semibold tabular-nums bg-[#181818] border border-[#2A2A2A] text-[#F5F5F5]">
                 {myCount}
               </span>
@@ -138,49 +133,31 @@ function SidebarContent({
             </div>
           </button>
 
-          {/* Карточка 2: ЯНДЕКС в фирменном акценте #FFCC00 */}
+          {/* Карточка 2: ЯНДЕКС (единый тёмный стиль без сплошной жёлтой заливки) */}
           <button
             type="button"
             onClick={handleOpenYandex}
-            className={`w-full flex flex-col justify-between gap-3 p-4 text-left border transition-colors ${
+            className={`w-full flex flex-col justify-between gap-3 p-4 text-left bg-[#121212] border transition-colors ${
               isYandexActive
-                ? "bg-[#FFCC00] border-[#FFCC00] text-[#000000]"
-                : "bg-[#141414] border-[#FFCC00]/45 text-[#FFFFFF] hover:bg-[#1E1E1E] hover:border-[#FFCC00]"
+                ? "border-[#FFCC00]"
+                : "border-[#2A2A2A] hover:border-[#3A3A3A] hover:bg-[#161616]"
             }`}
           >
             <div className="flex items-center justify-between gap-2 w-full">
-              <div
-                className={`w-9 h-9 flex items-center justify-center border ${
-                  isYandexActive
-                    ? "bg-[#000000] border-[#000000] text-[#FFCC00]"
-                    : "bg-[#FFCC00]/15 border-[#FFCC00]/50 text-[#FFCC00]"
-                }`}
-              >
-                <Waves size={18} strokeWidth={2} />
-              </div>
-              <span
-                className={`px-2 py-0.5 text-xs font-semibold tabular-nums border ${
-                  isYandexActive
-                    ? "bg-[#000000]/15 border-[#000000]/25 text-[#000000]"
-                    : "bg-[#FFCC00]/15 border-[#FFCC00]/40 text-[#FFCC00]"
-                }`}
-              >
+              <Waves
+                size={22}
+                strokeWidth={1.75}
+                className={isYandexActive ? "text-[#FFCC00]" : "text-white"}
+              />
+              <span className="px-2 py-0.5 text-xs font-semibold tabular-nums bg-[#181818] border border-[#2A2A2A] text-[#F5F5F5]">
                 {totalYandexCount}
               </span>
             </div>
             <div>
-              <div
-                className={`text-sm font-bold tracking-wide leading-tight ${
-                  isYandexActive ? "text-[#000000]" : "text-[#FFCC00]"
-                }`}
-              >
+              <div className="text-sm font-semibold tracking-wide text-[#FFFFFF] leading-tight">
                 ЯНДЕКС
               </div>
-              <div
-                className={`text-[11px] mt-0.5 ${
-                  isYandexActive ? "text-[#000000]/75" : "text-[#8A8A8A]"
-                }`}
-              >
+              <div className="text-[11px] text-[#8A8A8A] mt-0.5">
                 Моя волна и треки
               </div>
             </div>
@@ -193,10 +170,10 @@ function SidebarContent({
               setIsFriendsPanelOpen(false);
               handleSelect({ type: "deleted" });
             }}
-            className={`w-full flex items-center justify-between gap-3 px-3.5 py-3 text-sm font-medium border transition-colors ${
+            className={`w-full flex items-center justify-between gap-3 px-3.5 py-3 text-sm font-medium bg-[#121212] border transition-colors ${
               isDeletedActive
-                ? "bg-[#121212] border-[#FFCC00] text-[#FFFFFF]"
-                : "bg-[#141414] border-[#2A2A2A] text-[#8A8A8A] hover:text-[#F5F5F5] hover:bg-[#1E1E1E]"
+                ? "border-[#FFCC00] text-[#FFFFFF]"
+                : "border-[#2A2A2A] text-[#8A8A8A] hover:text-[#F5F5F5] hover:bg-[#161616]"
             }`}
           >
             <span className="flex items-center gap-2.5 truncate">
@@ -215,7 +192,7 @@ function SidebarContent({
           </button>
         </div>
 
-        {/* Выезжающая поверх разделов панель «ДРУЗЬЯ» с плавной CSS-анимацией */}
+        {/* Выезжающая поверх разделов панель «ДРУЗЬЯ» (без верхней кнопки «← Назад к разделам») */}
         <div
           aria-hidden={!isFriendsPanelOpen}
           className={`absolute inset-0 z-10 flex flex-col bg-[#181818] transition-all duration-300 ease-out ${
@@ -224,16 +201,7 @@ function SidebarContent({
               : "translate-y-full opacity-0 pointer-events-none"
           }`}
         >
-          <button
-            type="button"
-            onClick={() => setIsFriendsPanelOpen(false)}
-            className="flex items-center gap-2 px-4 py-3 text-xs font-medium bg-[#121212] text-[#FFCC00] hover:bg-[#1E1E1E] border-b border-[#2A2A2A] shrink-0 transition-colors"
-          >
-            <ArrowLeft size={15} strokeWidth={2} />
-            <span>Назад к разделам</span>
-          </button>
-
-          <div className="flex items-center justify-between px-4 py-2 text-[11px] uppercase tracking-wider text-[#8A8A8A] bg-[#151515] border-b border-[#2A2A2A] shrink-0">
+          <div className="flex items-center justify-between px-4 py-2.5 text-[11px] uppercase tracking-wider text-[#8A8A8A] bg-[#151515] border-b border-[#2A2A2A] shrink-0">
             <span className="flex items-center gap-2">
               <Users size={13} strokeWidth={1.75} />
               <span>Друзья</span>
@@ -291,9 +259,8 @@ function SidebarContent({
         </div>
       </div>
 
-      {/* Нижняя часть меню: кнопка «ДРУЗЬЯ», Синхронизация + Звук, Обновить список, крупная кнопка Выйти */}
+      {/* Нижняя часть меню: ДРУЗЬЯ (с ChevronUp / ChevronDown), Синхронизация + Звук, Обновить список, Выйти */}
       <div className="flex flex-col border-t border-[#2A2A2A] shrink-0">
-        {/* Кнопка открытия/скрытия панели «ДРУЗЬЯ» */}
         <button
           type="button"
           onClick={() => setIsFriendsPanelOpen((prev) => !prev)}
@@ -311,16 +278,15 @@ function SidebarContent({
             <span className="text-xs font-medium tabular-nums text-[#8A8A8A]">
               {friends.length}
             </span>
-            <ChevronRight
-              size={14}
-              className={`transition-transform duration-300 ${
-                isFriendsPanelOpen ? "rotate-90 text-[#FFCC00]" : "text-[#8A8A8A]"
-              }`}
-            />
+            {isFriendsPanelOpen ? (
+              <ChevronUp size={15} className="text-[#FFCC00]" />
+            ) : (
+              <ChevronDown size={15} className="text-[#8A8A8A]" />
+            )}
           </span>
         </button>
 
-        {/* Строка: переключатель «⇄ Синхронизация» и компактная кнопка звука Вкл/Выкл */}
+        {/* Переключатель «⇄ Синхронизация» и компактная кнопка звука Вкл/Выкл */}
         <div className="flex items-stretch border-b border-[#2A2A2A]">
           <button
             type="button"
@@ -423,11 +389,12 @@ function SidebarContent({
           </div>
         )}
 
+        {/* Кнопка жёсткого обновления PWA и списка треков */}
         <button
           type="button"
           onClick={() => {
-            onRefresh();
             if (isMobileDrawer && onCloseDrawer) onCloseDrawer();
+            if (onRefresh) onRefresh();
           }}
           disabled={isLoading}
           className="flex items-center gap-2.5 px-4 py-3 text-xs text-[#8A8A8A] hover:text-[#F5F5F5] hover:bg-[#202020] border-b border-[#2A2A2A] transition-colors"
@@ -436,12 +403,13 @@ function SidebarContent({
           <span>Обновить список</span>
         </button>
 
+        {/* Показывается ТОЛЬКО при 401/403 приватного файла после всех резервных ссылок */}
         {needsDriveReauth && onReauthDrive && (
           <button
             type="button"
             onClick={() => {
-              onReauthDrive();
               if (isMobileDrawer && onCloseDrawer) onCloseDrawer();
+              onReauthDrive();
             }}
             disabled={isReauthingDrive}
             className="flex items-center gap-2.5 px-4 py-3 text-xs text-[#000000] bg-[#FFCC00] hover:bg-[#FFD633] font-medium border-b border-[#2A2A2A] transition-colors"
@@ -453,7 +421,7 @@ function SidebarContent({
           </button>
         )}
 
-        {/* Крупная и заметная кнопка выхода внизу меню */}
+        {/* Крупная кнопка выхода */}
         <button
           type="button"
           onClick={() => {
@@ -478,12 +446,10 @@ export default function Sidebar(props) {
 
   return (
     <>
-      {/* Постоянная левая колонка на ПК (>= 768px) */}
       <aside className="hidden md:flex flex-col w-60 border-r border-[#2A2A2A] bg-[#181818] shrink-0">
         <SidebarContent {...props} isMobileDrawer={false} />
       </aside>
 
-      {/* Выдвижная боковая шторка на телефоне (< 768px) — закрывается по нажатию на тёмную область справа */}
       {isMobileOpen && (
         <div className="fixed inset-0 z-40 flex md:hidden">
           <aside className="w-72 max-w-[82vw] h-full border-r border-[#2A2A2A] bg-[#181818] shrink-0">
