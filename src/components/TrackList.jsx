@@ -7,6 +7,8 @@ import {
   Loader2,
   RefreshCw,
   BookmarkPlus,
+  CopyPlus,
+  Check,
 } from "lucide-react";
 import { getCoverObjectUrl } from "../lib/mediaCache";
 import DeletedTracksView from "./DeletedTracksView";
@@ -23,7 +25,7 @@ function isYouTubeSource(source) {
   return !normalized || normalized === "youtube";
 }
 
-function TrackRow({
+const TrackRow = React.memo(function TrackRow({
   track,
   index,
   isActive,
@@ -31,6 +33,8 @@ function TrackRow({
   isDownloading,
   isYandexWaveTrack,
   isFriendTrack,
+  isAlreadyOwned,
+  isCopyingFriend,
   isSavingWave,
   accessToken,
   onSelect,
@@ -38,6 +42,7 @@ function TrackRow({
   onToggleDownload,
   onRequestCloudDelete,
   onSaveWaveTrack,
+  onAddFriendTrack,
 }) {
   const [coverUrl, setCoverUrl] = useState(null);
   const [holdProgress, setHoldProgress] = useState(0);
@@ -177,7 +182,6 @@ function TrackRow({
       >
         {index + 1}
       </div>
-
       {/* Строгий квадратный контейнер обложки без чёрных полос */}
       <div
         className={`w-10 h-10 aspect-square bg-[#181818] border shrink-0 flex items-center justify-center overflow-hidden ${
@@ -231,6 +235,41 @@ function TrackRow({
             <BookmarkPlus size={13} strokeWidth={1.75} />
           )}
           <span className="hidden sm:inline">Сохранить</span>
+        </button>
+      )}
+
+      {/* Кнопка копирования трека из библиотеки друга в «Облачный диск -> Мои треки» */}
+      {isFriendTrack && onAddFriendTrack && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (!isAlreadyOwned && !isCopyingFriend) {
+              onAddFriendTrack(track);
+            }
+          }}
+          disabled={isCopyingFriend || isAlreadyOwned}
+          title={
+            isAlreadyOwned
+              ? "Этот трек уже есть в «Облачном диске → Мои треки»"
+              : "Скопировать трек друга в свои треки"
+          }
+          className={`flex items-center gap-1 px-2 py-1 border text-[11px] font-medium transition-colors shrink-0 ${
+            isAlreadyOwned
+              ? "bg-[#181818] border-[#22C55E]/40 text-[#22C55E] cursor-default"
+              : "bg-[#181818] border-[#2A2A2A] text-[#F5F5F5] hover:border-[#FFCC00] hover:text-[#FFCC00] disabled:opacity-50"
+          }`}
+        >
+          {isCopyingFriend ? (
+            <Loader2 size={13} className="animate-spin text-[#FFCC00]" />
+          ) : isAlreadyOwned ? (
+            <Check size={13} strokeWidth={2} />
+          ) : (
+            <CopyPlus size={13} strokeWidth={1.75} />
+          )}
+          <span className="hidden sm:inline">
+            {isAlreadyOwned ? "В моих" : "Себе"}
+          </span>
         </button>
       )}
 
@@ -324,15 +363,16 @@ function TrackRow({
       </button>
     </div>
   );
-}
+});
 
-export default function TrackList({
+function TrackList({
   tracks = [],
   currentTrack,
-  isPlaying,
   cachedIds = new Set(),
   downloadingIds = new Set(),
   savingWaveIds = new Set(),
+  copyingFriendIds = new Set(),
+  ownedFingerprints = new Set(),
   accessToken,
   sectionTitle,
   emptyMessage,
@@ -347,14 +387,12 @@ export default function TrackList({
   waveStatusText = "",
   onRefreshWave,
   onSaveWaveTrack,
+  onAddFriendTrack,
   isDeletedView = false,
   ignoredTracks = [],
   isLoadingIgnored = false,
   restoringIgnoredIds = new Set(),
   onRestoreIgnoredTrack,
-  needsDriveReauth = false,
-  isReauthingDrive = false,
-  onReauthDrive,
   onSelectTrack,
   onToggleLike,
   onToggleDownload,
@@ -368,6 +406,26 @@ export default function TrackList({
     activeView?.type === "my" || activeView?.type === "liked";
   const isYandexCategory =
     activeView?.type === "yandex_wave" || activeView?.type === "yandex_likes";
+  const isFriendView = activeView?.type === "friend";
+
+  const checkIsAlreadyOwned = useCallback(
+    (track) => {
+      if (!isFriendView || !ownedFingerprints || ownedFingerprints.size === 0) {
+        return false;
+      }
+      if (track.drive_audio_id && ownedFingerprints.has(`drive:${track.drive_audio_id}`)) {
+        return true;
+      }
+      if (track.youtube_id && ownedFingerprints.has(`yt:${track.youtube_id}`)) {
+        return true;
+      }
+      if (track.yandex_track_id && ownedFingerprints.has(`ym:${track.yandex_track_id}`)) {
+        return true;
+      }
+      return false;
+    },
+    [isFriendView, ownedFingerprints]
+  );
 
   const renderWaveRefreshButton = () => (
     <div className="flex flex-col items-center justify-center gap-2 py-6 px-4">
@@ -403,23 +461,6 @@ export default function TrackList({
       {statusMessage && (
         <div className="px-4 py-2 bg-[#181818] border-b border-[#2A2A2A] text-xs text-[#FFFFFF] shrink-0">
           {statusMessage}
-        </div>
-      )}
-
-      {/* Показывается ТОЛЬКО если приватный файл вернул 401/403 после всех резервных ссылок */}
-      {needsDriveReauth && (
-        <div className="flex items-center justify-between gap-3 px-4 py-2.5 bg-[#181818] border-b border-[#2A2A2A] shrink-0">
-          <span className="text-xs text-[#F5F5F5]">
-            Для приватного файла друга требуется вход в Google Диск.
-          </span>
-          <button
-            type="button"
-            onClick={onReauthDrive}
-            disabled={isReauthingDrive}
-            className="px-3 py-1.5 text-xs font-semibold bg-[#FFCC00] text-[#000000] hover:bg-[#FFD633] disabled:opacity-50 shrink-0 transition-colors"
-          >
-            {isReauthingDrive ? "Подключение..." : "Войти в Google Диск"}
-          </button>
         </div>
       )}
 
@@ -538,11 +579,12 @@ export default function TrackList({
                 track={track}
                 index={idx}
                 isActive={currentTrack?.id === track.id}
-                isPlaying={isPlaying}
                 isCached={cachedIds.has(String(track.id))}
                 isDownloading={downloadingIds.has(String(track.id))}
                 isYandexWaveTrack={track.source === "yandex_wave"}
-                isFriendTrack={activeView?.type === "friend"}
+                isFriendTrack={isFriendView}
+                isAlreadyOwned={checkIsAlreadyOwned(track)}
+                isCopyingFriend={copyingFriendIds.has(String(track.id))}
                 isSavingWave={savingWaveIds.has(String(track.id))}
                 accessToken={accessToken}
                 onSelect={onSelectTrack}
@@ -550,10 +592,10 @@ export default function TrackList({
                 onToggleDownload={onToggleDownload}
                 onRequestCloudDelete={onRequestCloudDelete}
                 onSaveWaveTrack={onSaveWaveTrack}
+                onAddFriendTrack={onAddFriendTrack}
               />
             ))}
 
-            {/* Зелёная кнопка «Обновить Волну (+5 треков)» по центру в самом низу списка */}
             {isYandexWaveView && renderWaveRefreshButton()}
           </>
         )}
@@ -561,3 +603,5 @@ export default function TrackList({
     </main>
   );
 }
+
+export default React.memo(TrackList);

@@ -75,7 +75,6 @@ function trimEdgesAndSpaces(text) {
     .replace(/\s+/g, " ")
     .trim();
 
-  // Убираем внешние японские или обычные кавычки, если вся строка обёрнута в них
   const quotePairs = [
     ["「", "」"],
     ["『", "』"],
@@ -88,7 +87,6 @@ function trimEdgesAndSpaces(text) {
     }
   }
 
-  // Срезаем ведущие и висящие дефисы, тире, точки-разделители и слэши
   result = result
     .replace(/^[\s\-–—~•·|/\\:]+/, "")
     .replace(/[\s\-–—~•·|/\\:]+$/, "")
@@ -99,18 +97,16 @@ function trimEdgesAndSpaces(text) {
 }
 
 /**
- * Очищает имя автора от канальных приписок (Ch. hololive, hololive3期生, [MV], Official, Topic и т.д.).
+ * Очищает имя автора от канальных приписок (Ch. hololive, Topic, Official, VEVO и т.д.).
  */
 function cleanArtistName(rawArtist) {
   let artist = stripAllBracketTags(rawArtist || "");
 
-  // Отрезаем хвост после || или |
   const pipeParts = artist.split(/\|\||[|｜]/);
   if (pipeParts[0] && pipeParts[0].trim()) {
     artist = pipeParts[0];
   }
 
-  // Удаляем канальные приписки YouTube / VTuber / агрегаторов
   artist = artist
     .replace(/\bCh\.?\s*hololive[^\s,|/]*/gi, " ")
     .replace(/hololive[^\s,|/]*/gi, " ")
@@ -134,10 +130,8 @@ function cleanArtistName(rawArtist) {
  */
 function stripClipAndSeriesSuffixes(rawTitle) {
   return String(rawTitle || "")
-    // Суффиксы серий: - Part 1 of 11, Part 2, Pt. 1, Часть 1 из 5
     .replace(/\s*[-–—]?\s*\b(?:part|pt\.?)\s*\d+(?:\s*of\s*\d+)?\b/gi, " ")
     .replace(/\s*[-–—]?\s*часть\s*\d+(?:\s*из\s*\d+)?/gi, " ")
-    // Русские и английские клиповые хвосты
     .replace(/\bмузыкальный\s+клип\b/gi, " ")
     .replace(/\bофициальный\s+клип\b/gi, " ")
     .replace(/\bаниме\s+клип\b/gi, " ")
@@ -150,16 +144,13 @@ function stripClipAndSeriesSuffixes(rawTitle) {
 
 /**
  * Умная очистка названия и автора трека для точного поиска на lrclib.net.
- * Возвращает { title, artist } с очищенными значениями.
  */
 export function cleanTrackMetadata(rawTitle, rawArtist) {
   const originalTitle = String(rawTitle || "").trim();
   let artist = cleanArtistName(rawArtist);
 
-  // 1. Удаляем теги в [...], (...), 【...】, （...）
   let title = stripAllBracketTags(originalTitle);
 
-  // 2. Отрезаем хвосты после || и | (сохраняем левую часть, если она не пуста)
   const pipeParts = title.split(/\|\||[|｜]/);
   if (pipeParts[0] && pipeParts[0].trim()) {
     title = pipeParts[0];
@@ -167,13 +158,9 @@ export function cleanTrackMetadata(rawTitle, rawArtist) {
     title = title.replace(/\|\||[|｜]/g, " ");
   }
 
-  // 3. Удаляем суффиксы серий и клипов (- Part 1 of 11, Музыкальный клип и т.д.)
   title = stripClipAndSeriesSuffixes(title);
-
-  // 4. Срезаем ведущие и висящие дефисы до проверки разделителей «Автор - Название»
   title = trimEdgesAndSpaces(title);
 
-  // 5. Извлечение реального автора из «Исполнитель -- Название» / «Исполнитель - Название»
   const dashSplitMatch = title.match(/^(.+?)\s*(?:--+|\s[-–—]\s|[—–])\s*(.+)$/);
   if (dashSplitMatch) {
     const leftCandidate = cleanArtistName(dashSplitMatch[1]);
@@ -186,7 +173,6 @@ export function cleanTrackMetadata(rawTitle, rawArtist) {
       title = rightCandidate;
     }
   } else {
-    // 6. Извлечение реального автора из «Название by Исполнитель» (например, «My Demons by Starset»)
     const bySplitMatch = title.match(/^(.+?)\s+\bby\b\s+(.+)$/i);
     if (bySplitMatch) {
       const leftTitle = trimEdgesAndSpaces(bySplitMatch[1]);
@@ -206,10 +192,8 @@ export function cleanTrackMetadata(rawTitle, rawArtist) {
     }
   }
 
-  // Финальная зачистка краёв
   title = trimEdgesAndSpaces(title);
 
-  // Запасной вариант, если исходное название состояло только из скобок
   if (!title && originalTitle) {
     title = trimEdgesAndSpaces(
       originalTitle.replace(/[[\]()【】（）]/g, " ")
@@ -221,12 +205,42 @@ export function cleanTrackMetadata(rawTitle, rawArtist) {
     artist,
   };
 }
-
 /**
  * Проверяет, содержит ли текст синхронизированные LRC-таймкоды [mm:ss].
  */
 export function hasLrcTimestamps(text) {
   return Boolean(text && LRC_TIMESTAMP_TEST_REGEX.test(text));
+}
+
+/**
+ * Форматирует время в секундах в стандартный тег LRC вида [mm:ss.xx] (для разметки на Пробел).
+ */
+export function formatLrcTimestamp(seconds) {
+  const safe = Number.isFinite(seconds) && seconds > 0 ? seconds : 0;
+  const totalCentis = Math.round(safe * 100);
+  const mins = Math.floor(totalCentis / 6000);
+  const secs = Math.floor((totalCentis % 6000) / 100);
+  const centis = totalCentis % 100;
+  const mm = String(mins).padStart(2, "0");
+  const ss = String(secs).padStart(2, "0");
+  const xx = String(centis).padStart(2, "0");
+  return `[${mm}:${ss}.${xx}]`;
+}
+
+/**
+ * Очищает массив строк текста от существующих LRC-таймкодов и служебных тегов перед новой разметкой на Пробел.
+ */
+export function stripLrcTimestamps(rawText) {
+  if (!rawText) return [];
+  const timeRegex = /\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]/g;
+  const metaTagRegex = /^\[(?:ar|ti|al|au|by|length|re|ve|tool|id|offset):.*\]$/i;
+
+  return String(rawText)
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !metaTagRegex.test(line))
+    .map((line) => line.replace(timeRegex, "").trim())
+    .filter(Boolean);
 }
 
 /**
@@ -242,7 +256,6 @@ export function parseLrc(lrcString) {
   const timeRegex = /\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]/g;
   const metaTagRegex = /^\[(?:ar|ti|al|au|by|length|re|ve|tool|id):.*\]$/i;
 
-  // Учитываем глобальное смещение [offset:±ms], если оно указано в LRC
   let offsetSec = 0;
   for (const line of rawLines) {
     const offsetMatch = line.trim().match(/^\[offset:\s*([+-]?\d+)\s*\]$/i);
@@ -285,7 +298,6 @@ export function parseLrc(lrcString) {
     return { synced: true, lines: parsed };
   }
 
-  // Если таймкодов нет — возвращаем обычный текст построчно (сохраняя пустые строки между куплетами как разделители)
   const plainLines = rawLines
     .map((l) => l.trim())
     .filter(Boolean)
@@ -295,8 +307,7 @@ export function parseLrc(lrcString) {
 }
 
 /**
- * Выбирает лучший результат из массива ответов lrclib.net /api/search,
- * отдавая строгий приоритет syncedLyrics и близости по длительности трека.
+ * Выбирает лучший результат из массива ответов lrclib.net /api/search.
  */
 function pickBestLrclibResult(results, targetDuration = 0) {
   if (!Array.isArray(results) || results.length === 0) {
@@ -330,6 +341,52 @@ function pickBestLrclibResult(results, targetDuration = 0) {
 }
 
 /**
+ * Интерактивный поиск вариантов текста на lrclib.net для модального редактора текстов.
+ * Возвращает отсортированный список (сначала LRC с таймкодами, затем обычные тексты).
+ */
+export async function searchLrclibCandidates(query, targetDuration = 0) {
+  const cleanQuery = String(query || "").trim();
+  if (!cleanQuery) return [];
+
+  const apiBase = "https://" + "lrclib.net/api/search?q=";
+  const res = await fetch(apiBase + encodeURIComponent(cleanQuery));
+  if (!res.ok) {
+    throw new Error(`Ошибка LRCLIB (${res.status})`);
+  }
+
+  const results = await res.json();
+  if (!Array.isArray(results)) return [];
+
+  const valid = results.filter(
+    (r) =>
+      hasLrcTimestamps(r?.syncedLyrics) ||
+      (typeof r?.plainLyrics === "string" && r.plainLyrics.trim().length > 0)
+  );
+
+  return valid
+    .map((r) => {
+      const isSynced = hasLrcTimestamps(r?.syncedLyrics);
+      const dur = Number(r?.duration) || 0;
+      const durDiff =
+        targetDuration > 0 && dur > 0 ? Math.abs(dur - targetDuration) : 9999;
+      return {
+        id: r.id || `${r.artistName || ""}_${r.trackName || ""}_${dur}`,
+        trackName: r.trackName || r.name || "Без названия",
+        artistName: r.artistName || "Неизвестный исполнитель",
+        albumName: r.albumName || "",
+        duration: dur,
+        isSynced,
+        lyrics: isSynced ? r.syncedLyrics.trim() : r.plainLyrics.trim(),
+        durDiff,
+      };
+    })
+    .sort((a, b) => {
+      if (a.isSynced !== b.isSynced) return a.isSynced ? -1 : 1;
+      return a.durDiff - b.durDiff;
+    })
+    .slice(0, 15);
+}
+/**
  * Сохраняет текст песни в колонку lyrics таблицы tracks в Supabase.
  */
 export async function saveTrackLyrics(trackId, lyricsText) {
@@ -348,14 +405,16 @@ export async function saveTrackLyrics(trackId, lyricsText) {
   return valueToSave;
 }
 
-// Чтобы в рамках одной сессии не зацикливать повторные пустые запросы к lrclib.net для того же трека
 const searchedTrackIdsInSession = new Set();
 
 /**
  * Ищет текст на lrclib.net по очищенным метаданным (с приоритетом syncedLyrics)
- * и сразу сохраняет результат в колонку lyrics таблицы tracks в Supabase.
+ * и сохраняет результат в колонку lyrics таблицы tracks (если canSaveToDatabase === true).
  */
-export async function fetchAndSaveLyrics(track, { force = false } = {}) {
+export async function fetchAndSaveLyrics(
+  track,
+  { force = false, canSaveToDatabase = true } = {}
+) {
   if (!track) return null;
 
   const existingLyrics =
@@ -363,12 +422,10 @@ export async function fetchAndSaveLyrics(track, { force = false } = {}) {
       ? track.lyrics
       : null;
 
-  // 1. Если в Supabase уже сохранены синхронизированные LRC-таймкоды [mm:ss] — используем сразу
   if (!force && existingLyrics && hasLrcTimestamps(existingLyrics)) {
     return existingLyrics;
   }
 
-  // Если в этой сессии мы уже пытались найти LRC и у трека уже есть обычный текст — возвращаем его
   const trackKey = String(track.id);
   if (!force && searchedTrackIdsInSession.has(trackKey)) {
     return existingLyrics;
@@ -385,19 +442,17 @@ export async function fetchAndSaveLyrics(track, { force = false } = {}) {
   }
 
   const targetDuration = Number(track.duration) || 0;
+  const lrclibBase = "https://" + "lrclib.net/api/";
   let bestSynced = null;
   let bestPlain = null;
 
   try {
-    // Шаг 1: Точный запрос /api/get по очищенным track_name и artist_name
     if (cleanArtist) {
       const getParams = new URLSearchParams({
         track_name: cleanTitle,
         artist_name: cleanArtist,
       });
-      const getRes = await fetch(
-        `https://lrclib.net/api/get?${getParams.toString()}`
-      );
+      const getRes = await fetch(lrclibBase + "get?" + getParams.toString());
       if (getRes.ok) {
         const data = await getRes.json();
         if (hasLrcTimestamps(data?.syncedLyrics)) {
@@ -409,14 +464,13 @@ export async function fetchAndSaveLyrics(track, { force = false } = {}) {
       }
     }
 
-    // Шаг 2: Структурированный поиск /api/search по track_name + artist_name
     if (!bestSynced && cleanArtist) {
       const structuredParams = new URLSearchParams({
         track_name: cleanTitle,
         artist_name: cleanArtist,
       });
       const res = await fetch(
-        `https://lrclib.net/api/search?${structuredParams.toString()}`
+        lrclibBase + "search?" + structuredParams.toString()
       );
       if (res.ok) {
         const results = await res.json();
@@ -426,11 +480,10 @@ export async function fetchAndSaveLyrics(track, { force = false } = {}) {
       }
     }
 
-    // Шаг 3: Общий поиск /api/search?q=artist+title
     if (!bestSynced) {
       const fullQuery = [cleanArtist, cleanTitle].filter(Boolean).join(" ");
       const searchRes = await fetch(
-        `https://lrclib.net/api/search?q=${encodeURIComponent(fullQuery)}`
+        lrclibBase + "search?q=" + encodeURIComponent(fullQuery)
       );
       if (searchRes.ok) {
         const results = await searchRes.json();
@@ -440,11 +493,10 @@ export async function fetchAndSaveLyrics(track, { force = false } = {}) {
       }
     }
 
-    // Шаг 4: Запасной поиск только по очищенному названию трека (если автор в YouTube не совпадал)
     if (!bestSynced && cleanArtist) {
       const titleOnlyParams = new URLSearchParams({ track_name: cleanTitle });
       const titleRes = await fetch(
-        `https://lrclib.net/api/search?${titleOnlyParams.toString()}`
+        lrclibBase + "search?" + titleOnlyParams.toString()
       );
       if (titleRes.ok) {
         const results = await titleRes.json();
@@ -458,12 +510,9 @@ export async function fetchAndSaveLyrics(track, { force = false } = {}) {
     return existingLyrics;
   }
 
-  // Приоритет: найденный syncedLyrics -> уже существующий текст из Supabase -> найденный plainLyrics
   const finalLyrics = bestSynced || existingLyrics || bestPlain || null;
-
-  // Сохраняем в Supabase, если нашли новый текст или обновили обычный текст до синхронизированного LRC
   const shouldSave =
-    Boolean(finalLyrics) && finalLyrics !== existingLyrics;
+    canSaveToDatabase && Boolean(finalLyrics) && finalLyrics !== existingLyrics;
 
   if (shouldSave) {
     try {

@@ -10,6 +10,7 @@ import {
   Music,
   ArrowDownToLine,
   Loader2,
+  Pencil,
 } from "lucide-react";
 import { getCoverObjectUrl } from "../lib/mediaCache";
 
@@ -53,6 +54,7 @@ function formatTime(sec) {
 export default function PlayerBar({
   audioRef,
   track,
+  isOwnerTrack = true,
   isPlaying,
   currentTime,
   duration,
@@ -65,13 +67,13 @@ export default function PlayerBar({
   onTogglePlay,
   onPrev,
   onNext,
-  onSeek,
   onSeekCommit,
   onToggleShuffle,
   onCycleRepeat,
   onToggleLike,
   onToggleDownload,
   onToggleLyrics,
+  onOpenLyricsEditor,
 }) {
   const [coverUrl, setCoverUrl] = useState(null);
   const [isHoveringBar, setIsHoveringBar] = useState(false);
@@ -83,6 +85,7 @@ export default function PlayerBar({
   const timeTextRef = useRef(null);
   const isDraggingRef = useRef(false);
   const lastDragTimeRef = useRef(null);
+  const commitGuardUntilRef = useRef(0);
 
   // Загрузка мини-обложки активного трека из кэша или Google Диска
   useEffect(() => {
@@ -98,39 +101,63 @@ export default function PlayerBar({
     };
   }, [track?.drive_cover_id, accessToken]);
 
-  // Прямое обновление DOM прогресс-бара без лишних перерисовок React (60 FPS)
+  /**
+   * Прямое субпиксельное обновление DOM прогресс-бара с точностью до тысячных долей процента
+   * (по аналогии с VolumeBar.jsx: precisePct = pct.toFixed(3)) без перерисовок React.
+   */
   const paintProgress = useCallback((time, dur) => {
     const safeDur = Number.isFinite(dur) && dur > 0 ? dur : 0;
     const safeTime = Number.isFinite(time) && time >= 0 ? time : 0;
     const pct =
       safeDur > 0 ? Math.max(0, Math.min(100, (safeTime / safeDur) * 100)) : 0;
+    const precisePct = pct.toFixed(3);
 
     if (fillRef.current) {
-      fillRef.current.style.width = `${pct}%`;
+      fillRef.current.style.width = `${precisePct}%`;
     }
     if (thumbRef.current) {
-      thumbRef.current.style.left = `${pct}%`;
+      thumbRef.current.style.left = `calc(${precisePct}% - 6px)`;
     }
     if (timeTextRef.current) {
       timeTextRef.current.textContent = formatTime(safeTime);
     }
   }, []);
 
-  // Синхронизация положения ползунка при паузе, смене трека или клике по строке текста
+  // Сброс защиты коммита при смене трека
   useEffect(() => {
-    if (!isDraggingRef.current) {
-      paintProgress(currentTime, duration);
-    }
-  }, [currentTime, duration, track?.id, paintProgress]);
+    commitGuardUntilRef.current = 0;
+    isDraggingRef.current = false;
+    lastDragTimeRef.current = null;
+    setIsDragging(false);
+  }, [track?.id]);
 
-  // Плавный цикл 60 FPS через requestAnimationFrame во время воспроизведения
+  // Синхронизация положения ползунка при паузе, смене трека или внешней перемотке
+  useEffect(() => {
+    if (
+      !isDraggingRef.current &&
+      performance.now() >= commitGuardUntilRef.current
+    ) {
+      const audio = audioRef?.current;
+      const liveTime =
+        audio && Number.isFinite(audio.currentTime) && track
+          ? audio.currentTime
+          : currentTime;
+      paintProgress(liveTime, duration);
+    }
+  }, [currentTime, duration, track?.id, audioRef, track, paintProgress]);
+
+  // Плавный цикл 60/120 FPS через requestAnimationFrame во время воспроизведения
   useEffect(() => {
     if (!isPlaying) return;
     let rafId = 0;
 
     const tick = () => {
       const audio = audioRef?.current;
-      if (audio && !isDraggingRef.current) {
+      if (
+        audio &&
+        !isDraggingRef.current &&
+        performance.now() >= commitGuardUntilRef.current
+      ) {
         const dur =
           Number.isFinite(audio.duration) && audio.duration > 0
             ? audio.duration
@@ -144,7 +171,7 @@ export default function PlayerBar({
     return () => cancelAnimationFrame(rafId);
   }, [isPlaying, audioRef, duration, paintProgress]);
 
-  // Вычисление целевого времени трека по горизонтальной координате клика/касания
+  // Точное вычисление целевого времени трека по горизонтальной координате указателя
   const computeTimeFromClientX = useCallback(
     (clientX) => {
       const el = barTrackRef.current;
@@ -165,9 +192,9 @@ export default function PlayerBar({
     },
     [audioRef, duration]
   );
-
   const handleBarPointerDown = (e) => {
     if (!track) return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
     const calc = computeTimeFromClientX(e.clientX);
     if (!calc) return;
 
@@ -176,7 +203,7 @@ export default function PlayerBar({
       try {
         e.currentTarget.setPointerCapture(e.pointerId);
       } catch {
-        // Игнорируем, если указатель не поддерживает capture
+        // Игнорируем, если устройство не поддерживает pointer capture
       }
     }
 
@@ -184,47 +211,46 @@ export default function PlayerBar({
     lastDragTimeRef.current = calc.time;
     setIsDragging(true);
     paintProgress(calc.time, calc.dur);
-    onSeek(calc.time);
   };
 
   const handleBarPointerMove = (e) => {
+    if (!isDraggingRef.current && e.buttons !== 1) return;
     if (!isDraggingRef.current) return;
     const calc = computeTimeFromClientX(e.clientX);
     if (!calc) return;
 
     lastDragTimeRef.current = calc.time;
     paintProgress(calc.time, calc.dur);
-    onSeek(calc.time);
   };
 
-  const handleBarPointerEnd = () => {
+  const handleBarPointerEnd = (e) => {
     if (!isDraggingRef.current) return;
+    if (e?.currentTarget?.releasePointerCapture && e?.pointerId !== undefined) {
+      try {
+        if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // Игнорируем
+      }
+    }
+
     const committedTime = lastDragTimeRef.current;
     isDraggingRef.current = false;
     lastDragTimeRef.current = null;
+    commitGuardUntilRef.current = performance.now() + 140;
     setIsDragging(false);
+
     if (onSeekCommit && Number.isFinite(committedTime)) {
       onSeekCommit(committedTime);
     }
   };
 
   const isBarActive = isHoveringBar || isDragging;
-  // Кнопка повтора горит жёлтым только при зацикливании одного трека; по умолчанию ('all') — потухшая
   const isRepeatOne = repeatMode === "one";
 
   return (
     <footer className="w-full max-w-full overflow-hidden box-border bg-[#141414] border-t border-[#2A2A2A] px-3 py-2.5 shrink-0 select-none">
-      {/*
-        Адаптивная раскладка строго в пределах ширины центральной колонки на ПК (между Sidebar и VolumeBar)
-        и на всю ширину экрана на мобильных устройствах (< md):
-        • На телефоне (< md):
-          1) Обложка + название и исполнитель на всю ширину
-          2) Прогресс-бар с таймерами
-          3) Симметричный ряд кнопок: [T=] [🔀] [⏮] [Play/Pause по центру] [⏭] [🔁] [❤️]
-        • На ПК (md+):
-          1) Прогресс-бар строго во всю ширину центральной колонки
-          2) [Обложка/название | Кнопки управления по центру | T=, Скачать, Лайк]
-      */}
       <div className="w-full max-w-full min-w-0 grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-y-2 md:gap-x-2 lg:gap-x-3">
         {/* Блок 1: Обложка + название трека и исполнитель */}
         <button
@@ -260,7 +286,7 @@ export default function PlayerBar({
           </div>
         </button>
 
-        {/* Блок 2: Прогресс-бар 60 FPS строго в рамках ширины контейнера */}
+        {/* Блок 2: Плавный прогресс-бар (субпиксельный расчёт .toFixed(3)% как в VolumeBar.jsx) */}
         <div className="order-2 md:order-1 md:col-span-3 md:row-start-1 flex items-center gap-2 md:gap-2.5 w-full max-w-full min-w-0">
           <span
             ref={timeTextRef}
@@ -282,7 +308,7 @@ export default function PlayerBar({
             aria-valuemin={0}
             aria-valuemax={Math.round(duration || 0)}
             aria-valuenow={Math.round(currentTime || 0)}
-            className={`relative flex-1 min-w-0 h-6 flex items-center touch-none ${
+            className={`group relative flex-1 min-w-0 h-6 flex items-center touch-none ${
               track ? "cursor-pointer" : "cursor-default opacity-50"
             }`}
           >
@@ -294,21 +320,24 @@ export default function PlayerBar({
               <div
                 ref={fillRef}
                 className="absolute inset-y-0 left-0 bg-[#FFCC00] rounded-full"
-                style={{ width: "0%" }}
+                style={{ width: "0.000%", willChange: "width" }}
               />
 
               <div
                 ref={thumbRef}
-                className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-3 h-3 rounded-full bg-[#FFCC00] pointer-events-none transition-transform duration-100 ${
+                className={`absolute top-1/2 -translate-y-1/2 w-3 h-3 rounded-full bg-[#FFCC00] pointer-events-none ${
                   !track
                     ? "opacity-0"
                     : isDragging
-                    ? "scale-150"
-                    : isHoveringBar
                     ? "scale-125"
-                    : "scale-100"
+                    : isHoveringBar
+                    ? "scale-110"
+                    : "scale-95"
                 }`}
-                style={{ left: "0%" }}
+                style={{
+                  left: "calc(0.000% - 6px)",
+                  willChange: "left, transform",
+                }}
               />
             </div>
           </div>
@@ -320,7 +349,7 @@ export default function PlayerBar({
 
         {/* Блок 3: Симметричный ряд управления (на мобильном: [T=] [🔀] [⏮] [Play/Pause] [⏭] [🔁] [❤️]) */}
         <div className="order-3 md:order-3 md:col-start-2 md:row-start-2 flex items-center justify-center gap-1.5 sm:gap-2.5 md:gap-1 lg:gap-2 pt-0.5 md:pt-0 w-full md:w-auto min-w-0 shrink-0">
-          {/* 1. Слева на мобильном (до Перемешать): кнопка караоке-текста T= */}
+          {/* 1. Слева на мобильном: кнопка караоке-текста T= */}
           <button
             type="button"
             onClick={onToggleLyrics}
@@ -335,7 +364,6 @@ export default function PlayerBar({
           >
             <KaraokeLyricsIcon size={17} />
           </button>
-
           {/* 2. Перемешать */}
           <button
             type="button"
@@ -413,7 +441,7 @@ export default function PlayerBar({
             <Repeat size={16} strokeWidth={1.75} />
           </button>
 
-          {/* 7. Справа на мобильном (после Повтора): кнопка лайка ❤️ */}
+          {/* 7. Справа на мобильном: кнопка лайка ❤️ */}
           <button
             type="button"
             onClick={() => track && onToggleLike(track)}
@@ -430,7 +458,7 @@ export default function PlayerBar({
           </button>
         </div>
 
-        {/* Блок 4: Правые действия на ПК — только T=, Скачать и Лайк (громкость управляется в VolumeBar) */}
+        {/* Блок 4: Правые действия на ПК — T= (Караоке), Редактор текста (свои треки), Скачать (свои треки) и Лайк */}
         <div className="hidden md:flex md:order-4 md:col-start-3 md:row-start-2 items-center gap-1 lg:gap-1.5 justify-end min-w-0 max-w-full shrink-0">
           <button
             type="button"
@@ -447,38 +475,57 @@ export default function PlayerBar({
             <KaraokeLyricsIcon size={17} />
           </button>
 
-          <button
-            type="button"
-            onClick={() => track && onToggleDownload(track)}
-            disabled={!track || isTrackDownloading}
-            aria-label={
-              isTrackDownloading
-                ? "Загрузка трека"
-                : isTrackCached
-                ? "Удалить трек из офлайн-кэша"
-                : "Скачать трек для офлайна"
-            }
-            title={
-              isTrackDownloading
-                ? "Загрузка в офлайн-хранилище..."
-                : isTrackCached
-                ? "Скачан в IndexedDB (нажмите, чтобы удалить)"
-                : "Скачать для прослушивания офлайн"
-            }
-            className={`p-1.5 lg:p-2 shrink-0 transition-colors disabled:opacity-40 ${
-              isTrackDownloading
-                ? "text-[#F5F5F5]"
-                : isTrackCached
-                ? "text-[#22C55E] hover:text-[#4ADE80]"
-                : "text-[#8A8A8A] hover:text-[#FFFFFF]"
-            }`}
-          >
-            {isTrackDownloading ? (
-              <Loader2 size={16} strokeWidth={1.75} className="animate-spin" />
-            ) : (
-              <ArrowDownToLine size={16} strokeWidth={2} />
-            )}
-          </button>
+          {isOwnerTrack && onOpenLyricsEditor && (
+            <button
+              type="button"
+              onClick={() => track && onOpenLyricsEditor(track)}
+              disabled={!track}
+              aria-label="Редактор текста и разметка на Пробел"
+              title="Редактор текста (поиск LRCLIB и разметка на Пробел)"
+              className="p-1.5 lg:p-2 shrink-0 text-[#8A8A8A] hover:text-[#FFFFFF] disabled:opacity-40 transition-colors"
+            >
+              <Pencil size={15} strokeWidth={1.8} />
+            </button>
+          )}
+
+          {isOwnerTrack && (
+            <button
+              type="button"
+              onClick={() => track && onToggleDownload(track)}
+              disabled={!track || isTrackDownloading}
+              aria-label={
+                isTrackDownloading
+                  ? "Загрузка трека"
+                  : isTrackCached
+                  ? "Удалить трек из офлайн-кэша"
+                  : "Скачать трек для офлайна"
+              }
+              title={
+                isTrackDownloading
+                  ? "Загрузка в офлайн-хранилище..."
+                  : isTrackCached
+                  ? "Скачан в IndexedDB (нажмите, чтобы удалить)"
+                  : "Скачать для прослушивания офлайн"
+              }
+              className={`p-1.5 lg:p-2 shrink-0 transition-colors disabled:opacity-40 ${
+                isTrackDownloading
+                  ? "text-[#F5F5F5]"
+                  : isTrackCached
+                  ? "text-[#22C55E] hover:text-[#4ADE80]"
+                  : "text-[#8A8A8A] hover:text-[#FFFFFF]"
+              }`}
+            >
+              {isTrackDownloading ? (
+                <Loader2
+                  size={16}
+                  strokeWidth={1.75}
+                  className="animate-spin"
+                />
+              ) : (
+                <ArrowDownToLine size={16} strokeWidth={2} />
+              )}
+            </button>
+          )}
 
           <button
             type="button"

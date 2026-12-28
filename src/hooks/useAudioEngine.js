@@ -11,6 +11,8 @@ const FADE_OUT_SECONDS = 4;
 const MOBILE_MAX_VOLUME_SCALE = 0.82;
 const VOLUME_STORAGE_KEY = "player_volume";
 const MUTED_STORAGE_KEY = "player_muted";
+const MAX_BLOB_CACHE_ENTRIES = 6;
+const TIME_STATE_SYNC_INTERVAL_MS = 1000;
 
 // Реестр подключённых DOM-элементов <audio> -> { audioCtx, sourceNode, gainNode }
 // Предотвращает повторный вызов createMediaElementSource (InvalidStateError) при переподключении / HMR
@@ -78,13 +80,11 @@ function readSavedMuted() {
 
 /**
  * Аудиодвижок плеера:
- * - primaryAudioRef + fallbackAudioRef (прямые ссылки Google Drive + авторизованный Drive API резерв);
- * - Web Audio API (эквалайзер «Поп» + компрессор только для ПК с защитой через WeakMap);
- * - раздельные состояния volume (0..1) и isMuted (true/false): при Mute ползунок остаётся на своей позиции
- *   и может свободно двигаться в тишине, меняя целевой уровень громкости;
- * - потолок громкости 0.82 на телефоне и плавный fade-out за 4 секунды до конца;
- * - 2 состояния повтора: 'all' (по умолчанию, кнопка потухшая — список по кругу) и 'one' (кнопка жёлтая — один трек по кругу);
- * - оперативный blobUrlCache, IndexedDB, Smart Shuffle 70% и Media Session API.
+ * - Web Audio API (эквалайзер «Поп» + компрессор на ПК) работает в том числе для облачных треков
+ *   Google Drive через primaryAudioRef (с бесшовным CORS-откатом на fallbackAudioRef или Drive API);
+ * - LRU-кэш Blob URL (не более 6 треков в ОЗУ) без утечек памяти;
+ * - отсутствие 4 глобальных ре-рендеров App в секунду на timeupdate;
+ * - точное обновление MediaSession.setPositionState только при play/pause/seek/loadedmetadata.
  */
 export function useAudioEngine({
   authStatus,
@@ -102,18 +102,15 @@ export function useAudioEngine({
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
 
-  // Раздельные состояния громкости (volume) и беззвучного режима (isMuted)
   const initialVolume = useMemo(() => readSavedVolume(), []);
   const initialMuted = useMemo(() => readSavedMuted(), []);
   const [volume, setVolumeState] = useState(initialVolume);
   const [isMuted, setIsMutedState] = useState(initialMuted);
 
   const [shuffle, setShuffle] = useState(false);
-  // Строго 2 состояния повтора: "all" (по умолчанию, весь список по кругу) и "one" (один трек по кругу)
   const [repeatMode, setRepeatMode] = useState("all");
   const [useFallbackAudio, setUseFallbackAudio] = useState(false);
 
-  // Ссылки на теги <audio> и цепочку Web Audio API
   const primaryAudioRef = useRef(null);
   const fallbackAudioRef = useRef(null);
   const activeAudioProxyRef = useRef(null);
@@ -121,7 +118,6 @@ export function useAudioEngine({
   const audioCtxRef = useRef(null);
   const masterGainNodeRef = useRef(null);
 
-  // Оперативный кэш Blob URL и очередь резервных ссылок Google Drive
   const blobUrlCacheRef = useRef(new Map());
   const objectUrlRef = useRef(null);
   const currentSourceUrlRef = useRef(null);
@@ -131,12 +127,12 @@ export function useAudioEngine({
     urls: [],
     nextIndex: 0,
     triedOAuth: false,
+    triedPrimaryCors: false,
     requestId: 0,
     activeUrl: null,
     isAdvancing: false,
   });
 
-  // Актуальные ref-снимки
   const useFallbackAudioRef = useRef(false);
   const volumeRef = useRef(volume);
   const isMutedRef = useRef(isMuted);
@@ -149,8 +145,8 @@ export function useAudioEngine({
   const isTrackLoadingRef = useRef(false);
   const pendingSeekSecRef = useRef(null);
   const seekSyncDebounceRef = useRef(null);
+  const lastTimeStatePushMsRef = useRef(0);
 
-  // Smart Shuffle: буфер истории 70% + стек возврата «Назад»
   const shuffleHistoryRef = useRef([]);
   const playHistoryRef = useRef([]);
 
@@ -183,7 +179,6 @@ export function useAudioEngine({
       // Игнорируем ошибку записи localStorage
     }
   }, [isMuted]);
-
   useEffect(() => {
     isPlayingRef.current = isPlaying;
   }, [isPlaying]);
@@ -225,17 +220,40 @@ export function useAudioEngine({
     }
   }, []);
 
+  /**
+   * Сохраняет Blob URL в оперативный LRU-кэш (не более MAX_BLOB_CACHE_ENTRIES треков),
+   * освобождая вытесненные URL через URL.revokeObjectURL для защиты от утечек памяти.
+   */
   const setCachedBlobUrl = useCallback((trackId, blobUrl) => {
     const key = String(trackId);
-    const prev = blobUrlCacheRef.current.get(key);
-    if (prev && prev !== blobUrl && objectUrlRef.current !== prev) {
-      try {
-        URL.revokeObjectURL(prev);
-      } catch {
-        // Игнорируем
+    const cache = blobUrlCacheRef.current;
+
+    if (cache.has(key)) {
+      const prev = cache.get(key);
+      cache.delete(key);
+      if (prev && prev !== blobUrl && objectUrlRef.current !== prev) {
+        try {
+          URL.revokeObjectURL(prev);
+        } catch {
+          // Игнорируем
+        }
       }
     }
-    blobUrlCacheRef.current.set(key, blobUrl);
+
+    cache.set(key, blobUrl);
+
+    while (cache.size > MAX_BLOB_CACHE_ENTRIES) {
+      const oldestKey = cache.keys().next().value;
+      const oldestUrl = cache.get(oldestKey);
+      cache.delete(oldestKey);
+      if (oldestUrl && objectUrlRef.current !== oldestUrl) {
+        try {
+          URL.revokeObjectURL(oldestUrl);
+        } catch {
+          // Игнорируем
+        }
+      }
+    }
   }, []);
 
   const evictTrackFromBlobCache = useCallback((trackId) => {
@@ -252,7 +270,6 @@ export function useAudioEngine({
     }
   }, []);
 
-  // Освобождение Blob URL и таймеров при размонтировании
   useEffect(() => {
     return () => {
       if (seekSyncDebounceRef.current) {
@@ -271,10 +288,8 @@ export function useAudioEngine({
 
   /**
    * Безопасно подключает или переиспользует граф Web Audio API для DOM-элемента <audio> (только ПК):
-   * - Перед вызовом createMediaElementSource(audioEl) проверяет mediaSourceMap.has(audioEl),
-   *   переиспользуя существующий контекст и узлы без InvalidStateError;
-   * - Эквалайзер «Поп» (100 Гц +3.5 дБ, 500 Гц -1.5 дБ, 6 кГц +3.5 дБ)
-   *   -> DynamicsCompressorNode -> makeupGain (1.25) -> gainNode -> destination.
+   * Эквалайзер «Поп» (100 Гц +3.5 дБ, 500 Гц -1.5 дБ, 6 кГц +3.5 дБ)
+   * -> DynamicsCompressorNode -> makeupGain (1.25) -> gainNode -> destination.
    */
   const ensureWebAudioGraph = useCallback((audioEl) => {
     if (!audioEl || isMobileDevice() || useFallbackAudioRef.current) return null;
@@ -351,14 +366,41 @@ export function useAudioEngine({
       return null;
     }
   }, []);
-
   const ensureDesktopAudioGraph = useCallback(() => {
     return ensureWebAudioGraph(primaryAudioRef.current);
   }, [ensureWebAudioGraph]);
 
   /**
+   * Обновляет позицию системного плеера Media Session API только в ключевые моменты
+   * (play, pause, seek, loadedmetadata), а не 4 раза в секунду на каждый timeupdate.
+   */
+  const syncMediaSessionPosition = useCallback((audioEl) => {
+    if (
+      typeof navigator === "undefined" ||
+      !("mediaSession" in navigator) ||
+      !("setPositionState" in navigator.mediaSession)
+    ) {
+      return;
+    }
+    const audio = audioEl || getActiveAudio();
+    if (!audio) return;
+    const dur = audio.duration;
+    const pos = audio.currentTime;
+    if (!Number.isFinite(dur) || dur <= 0 || !Number.isFinite(pos)) return;
+
+    try {
+      navigator.mediaSession.setPositionState({
+        duration: dur,
+        playbackRate: audio.playbackRate || 1,
+        position: Math.max(0, Math.min(pos, dur)),
+      });
+    } catch {
+      // Игнорируем расхождения при смене источника
+    }
+  }, [getActiveAudio]);
+
+  /**
    * Применяет громкость с учётом состояния isMuted, 4-секундного fade-out и мобильного потолка 0.82.
-   * Пока isMuted === true, звук полностью выключен независимо от положения ползунка volume.
    */
   const applyVolumeWithFade = useCallback(() => {
     const activeAudio = getActiveAudio();
@@ -366,7 +408,6 @@ export function useAudioEngine({
     const effectivelyMuted = Boolean(isMutedRef.current) || baseVolume === 0;
     const mobile = isMobileDevice();
 
-    // Восстанавливаем ссылки на Web Audio граф из WeakMap (например, после перерендера / HMR)
     if (
       !mobile &&
       !useFallbackAudioRef.current &&
@@ -426,9 +467,6 @@ export function useAudioEngine({
     applyVolumeWithFade();
   }, [volume, isMuted, useFallbackAudio, authStatus, applyVolumeWithFade]);
 
-  /**
-   * Изменяет целевой уровень volume (0..1), НЕ снимая при этом режим Mute.
-   */
   const setVolume = useCallback((nextVolume) => {
     const clamped = Number.isFinite(nextVolume)
       ? Math.max(0, Math.min(1, nextVolume))
@@ -437,15 +475,11 @@ export function useAudioEngine({
     setVolumeState(clamped);
   }, []);
 
-  /**
-   * Переключает только isMuted, сохраняя текущую позицию ползунка volume нетронутой.
-   */
   const handleToggleMute = useCallback(() => {
     const nextMuted = !isMutedRef.current;
     isMutedRef.current = nextMuted;
     setIsMutedState(nextMuted);
 
-    // Если звук был на 0 при попытке включить его, поднимаем до комфортных 70%
     if (!nextMuted && volumeRef.current === 0) {
       volumeRef.current = 0.7;
       setVolumeState(0.7);
@@ -453,17 +487,23 @@ export function useAudioEngine({
   }, []);
 
   /**
-   * Подбирает источник аудио для трека без фоновых всплывающих окон OAuth:
-   * 1) Оперативный blobUrlCache;
-   * 2) IndexedDB (офлайн-кэш);
-   * 3) Прямые/резервные ссылки Google Drive (через <audio>) или track.audio_url.
+   * Подбирает источник аудио для трека:
+   * 1) Оперативный LRU blobUrlCache (primaryAudioRef + Web Audio API на ПК);
+   * 2) IndexedDB офлайн-кэш (primaryAudioRef + Web Audio API на ПК);
+   * 3) На ПК при наличии OAuth-токена и drive_audio_id — сразу качает CORS-чистый Blob через Drive API v3,
+   *    гарантируя 100% работу эквалайзера и компрессора Web Audio API на облачных треках;
+   * 4) Прямые ссылки Google Drive: на ПК сначала пробует primaryAudioRef (crossOrigin="anonymous")
+   *    для работы Web Audio API, а на мобильных — сразу fallbackAudioRef без лишних CORS-проверок.
    */
   const resolveInitialPlaybackPlan = useCallback(
     async (track) => {
       const trackKey = String(track.id);
+      const mobile = isMobileDevice();
 
       const memBlobUrl = blobUrlCacheRef.current.get(trackKey);
       if (memBlobUrl) {
+        // Обновляем порядок в LRU
+        setCachedBlobUrl(trackKey, memBlobUrl);
         return { url: memBlobUrl, directFallbackUrls: [], useFallbackEl: false };
       }
 
@@ -482,11 +522,33 @@ export function useAudioEngine({
         directUrls.push(track.audio_url);
       }
 
+      // На ПК при наличии токена сразу берём CORS-совместимый поток Drive API v3 для Web Audio API (EQ + Compressor)
+      if (!mobile && track.drive_audio_id && accessTokenRef.current) {
+        try {
+          const { blob } = await fetchAuthorizedDriveAudioBlob(
+            track.drive_audio_id,
+            accessTokenRef.current
+          );
+          const apiBlobUrl = URL.createObjectURL(blob);
+          setCachedBlobUrl(trackKey, apiBlobUrl);
+          return {
+            url: apiBlobUrl,
+            directFallbackUrls: directUrls,
+            useFallbackEl: false,
+            alreadyTriedOAuth: true,
+          };
+        } catch {
+          // Если токен протух — бесшовно переходим к прямым ссылкам ниже
+        }
+      }
+
       if (directUrls.length > 0) {
         return {
           url: directUrls[0],
           directFallbackUrls: directUrls,
-          useFallbackEl: Boolean(track.drive_audio_id),
+          // На ПК сначала пробуем primaryAudioRef (Web Audio API), на мобильных — сразу fallbackAudioRef
+          useFallbackEl: mobile && Boolean(track.drive_audio_id),
+          alreadyTriedOAuth: false,
         };
       }
 
@@ -494,15 +556,18 @@ export function useAudioEngine({
     },
     [setCachedBlobUrl]
   );
-
   /**
-   * Поочерёдно пробует резервные прямые ссылки Google Drive через <audio src={...}>,
-   * а затем (при наличии токена) официальный Google Drive API `alt=media`.
+   * Поочерёдно пробует резервные источники:
+   * - Если первая прямая ссылка не открылась на primaryAudioRef из-за CORS на ПК —
+   *   мгновенно повторяет её же на fallbackAudioRef (без crossOrigin);
+   * - Перебирает остальные прямые резервные ссылки Google Drive;
+   * - При наличии токена загружает через Google Drive API v3 `alt=media` (возвращая эквалайзер на ПК).
    */
   const tryNextFallbackSource = useCallback(
     async (failedUrl = null) => {
       const queue = fallbackCandidateQueueRef.current;
-      if (!queue.track || queue.requestId !== playRequestIdRef.current) return;
+      const expectedRequestId = queue.requestId;
+      if (!queue.track || expectedRequestId !== playRequestIdRef.current) return;
 
       if (queue.isAdvancing) return;
       if (failedUrl && queue.activeUrl && failedUrl !== queue.activeUrl) return;
@@ -519,23 +584,28 @@ export function useAudioEngine({
         Number(getActiveAudio()?.currentTime) || pendingSeekSecRef.current || 0
       );
 
-      // 1. Перебираем оставшиеся прямые резервные ссылки без вывода промежуточных ошибок
-      if (queue.nextIndex < queue.urls.length) {
-        const nextUrl = queue.urls[queue.nextIndex];
-        queue.nextIndex += 1;
-        queue.activeUrl = nextUrl;
+      // 0. Если на ПК первая прямая ссылка упала на primaryAudioRef из-за CORS — сначала пробуем её же на fallbackAudioRef
+      if (
+        !useFallbackAudioRef.current &&
+        !queue.triedPrimaryCors &&
+        queue.activeUrl &&
+        !queue.activeUrl.startsWith("blob:")
+      ) {
+        queue.triedPrimaryCors = true;
+        const retrySameUrl = queue.activeUrl;
 
         stopAndClearAudioElement(primary);
         useFallbackAudioRef.current = true;
         activeAudioProxyRef.current = fallback;
         setUseFallbackAudio(true);
 
-        currentSourceUrlRef.current = nextUrl;
-        fallback.src = nextUrl;
+        currentSourceUrlRef.current = retrySameUrl;
+        fallback.src = retrySameUrl;
         applyVolumeWithFade();
 
         if (resumePos > 0) {
           const seekOnReady = () => {
+            if (expectedRequestId !== playRequestIdRef.current) return;
             if (Number.isFinite(fallback.duration)) {
               fallback.currentTime = Math.min(resumePos, fallback.duration);
             }
@@ -552,13 +622,64 @@ export function useAudioEngine({
             const p = fallback.play();
             playPromiseRef.current = p;
             if (p !== undefined) await p;
-            if (queue.requestId !== playRequestIdRef.current) return;
+            if (expectedRequestId !== playRequestIdRef.current) return;
             setIsPlaying(true);
             isTrackLoadingRef.current = false;
             if (onStatusMessage) onStatusMessage("");
           } catch (err) {
             if (
-              queue.requestId !== playRequestIdRef.current ||
+              expectedRequestId !== playRequestIdRef.current ||
+              err?.name === "AbortError"
+            ) {
+              return;
+            }
+            tryNextFallbackSource(retrySameUrl);
+          }
+        }
+        return;
+      }
+
+      // 1. Перебираем оставшиеся прямые резервные ссылки
+      if (queue.nextIndex < queue.urls.length) {
+        const nextUrl = queue.urls[queue.nextIndex];
+        queue.nextIndex += 1;
+        queue.activeUrl = nextUrl;
+
+        stopAndClearAudioElement(primary);
+        useFallbackAudioRef.current = true;
+        activeAudioProxyRef.current = fallback;
+        setUseFallbackAudio(true);
+
+        currentSourceUrlRef.current = nextUrl;
+        fallback.src = nextUrl;
+        applyVolumeWithFade();
+
+        if (resumePos > 0) {
+          const seekOnReady = () => {
+            if (expectedRequestId !== playRequestIdRef.current) return;
+            if (Number.isFinite(fallback.duration)) {
+              fallback.currentTime = Math.min(resumePos, fallback.duration);
+            }
+          };
+          fallback.addEventListener("loadedmetadata", seekOnReady, {
+            once: true,
+          });
+        }
+
+        queue.isAdvancing = false;
+
+        if (shouldPlay) {
+          try {
+            const p = fallback.play();
+            playPromiseRef.current = p;
+            if (p !== undefined) await p;
+            if (expectedRequestId !== playRequestIdRef.current) return;
+            setIsPlaying(true);
+            isTrackLoadingRef.current = false;
+            if (onStatusMessage) onStatusMessage("");
+          } catch (err) {
+            if (
+              expectedRequestId !== playRequestIdRef.current ||
               err?.name === "AbortError"
             ) {
               return;
@@ -569,7 +690,7 @@ export function useAudioEngine({
         return;
       }
 
-      // 2. Все прямые ссылки исчерпаны: если токен уже есть — загружаем через официальный Google Drive API v3
+      // 2. Все прямые ссылки исчерпаны: пробуем официальный Google Drive API v3 при наличии токена
       if (!queue.triedOAuth && queue.track.drive_audio_id) {
         queue.triedOAuth = true;
         const existingToken = accessTokenRef.current;
@@ -581,7 +702,7 @@ export function useAudioEngine({
               existingToken
             );
             const blobUrl = URL.createObjectURL(blob);
-            if (queue.requestId !== playRequestIdRef.current) {
+            if (expectedRequestId !== playRequestIdRef.current) {
               revokeIfNotCached(blobUrl);
               queue.isAdvancing = false;
               return;
@@ -606,6 +727,7 @@ export function useAudioEngine({
               primary.addEventListener(
                 "loadedmetadata",
                 () => {
+                  if (expectedRequestId !== playRequestIdRef.current) return;
                   if (Number.isFinite(primary.duration)) {
                     primary.currentTime = Math.min(resumePos, primary.duration);
                   }
@@ -620,7 +742,7 @@ export function useAudioEngine({
               const p = primary.play();
               playPromiseRef.current = p;
               if (p !== undefined) await p;
-              if (queue.requestId !== playRequestIdRef.current) return;
+              if (expectedRequestId !== playRequestIdRef.current) return;
               setIsPlaying(true);
               isTrackLoadingRef.current = false;
               if (onStatusMessage) onStatusMessage("");
@@ -638,7 +760,6 @@ export function useAudioEngine({
         return;
       }
 
-      // 3. Все доступные источники исчерпаны
       queue.isAdvancing = false;
       setIsPlaying(false);
       isTrackLoadingRef.current = false;
@@ -659,9 +780,6 @@ export function useAudioEngine({
     ]
   );
 
-  /**
-   * Полный сброс обоих <audio> и состояния движка (при выходе или удалении активного трека).
-   */
   const resetAudioState = useCallback(() => {
     playRequestIdRef.current += 1;
     isTrackLoadingRef.current = false;
@@ -671,6 +789,7 @@ export function useAudioEngine({
       urls: [],
       nextIndex: 0,
       triedOAuth: false,
+      triedPrimaryCors: false,
       requestId: 0,
       activeUrl: null,
       isAdvancing: false,
@@ -697,9 +816,6 @@ export function useAudioEngine({
     setDuration(0);
   }, [revokeIfNotCached]);
 
-  /**
-   * Точно сдвигает позицию текущего открытого трека (при синхронизации с другого устройства).
-   */
   const applyRemotePositionToCurrent = useCallback(
     (remotePos) => {
       const audio = getActiveAudio();
@@ -711,15 +827,13 @@ export function useAudioEngine({
       } catch {
         pendingSeekSecRef.current = clamped;
       }
+      lastTimeStatePushMsRef.current = performance.now();
       setCurrentTime(clamped);
+      syncMediaSessionPosition(audio);
       return true;
     },
-    [getActiveAudio]
+    [getActiveAudio, syncMediaSessionPosition]
   );
-
-  /**
-   * Загружает новый трек на паузе на точную секунду (с полным сбросом обоих <audio>).
-   */
   const loadRemoteTrackPaused = useCallback(
     async (track, targetSec) => {
       if (!track) return;
@@ -747,6 +861,7 @@ export function useAudioEngine({
 
       setIsPlaying(false);
       setCurrentTrackId(track.id);
+      lastTimeStatePushMsRef.current = performance.now();
       setCurrentTime(safeTarget);
       setDuration(0);
       pendingSeekSecRef.current = safeTarget;
@@ -767,7 +882,8 @@ export function useAudioEngine({
           track,
           urls: plan.directFallbackUrls,
           nextIndex: plan.directFallbackUrls.length > 0 ? 1 : 0,
-          triedOAuth: false,
+          triedOAuth: Boolean(plan.alreadyTriedOAuth),
+          triedPrimaryCors: Boolean(plan.useFallbackEl),
           requestId,
           activeUrl: plan.url,
           isAdvancing: false,
@@ -787,7 +903,9 @@ export function useAudioEngine({
           const clamped = dur > 0 ? Math.min(safeTarget, dur) : safeTarget;
           try {
             targetEl.currentTime = clamped;
+            lastTimeStatePushMsRef.current = performance.now();
             setCurrentTime(clamped);
+            syncMediaSessionPosition(targetEl);
           } catch {
             // Игнорируем, если метаданные ещё не готовы
           }
@@ -811,12 +929,14 @@ export function useAudioEngine({
         }
       }
     },
-    [resolveInitialPlaybackPlan, revokeIfNotCached, applyVolumeWithFade]
+    [
+      resolveInitialPlaybackPlan,
+      revokeIfNotCached,
+      applyVolumeWithFade,
+      syncMediaSessionPosition,
+    ]
   );
 
-  /**
-   * Запуск выбранного трека с поддержкой IndexedDB, прямых ссылок Google Drive и Smart Shuffle.
-   */
   const playTrack = useCallback(
     async (track, { recordHistory = true, startPositionSec = 0 } = {}) => {
       if (!track) return;
@@ -866,17 +986,10 @@ export function useAudioEngine({
       }
 
       setCurrentTrackId(track.id);
+      lastTimeStatePushMsRef.current = performance.now();
       setCurrentTime(safeStart);
       setDuration(0);
       if (onStatusMessage) onStatusMessage("");
-
-      if (onSyncPush) {
-        onSyncPush({
-          trackId: track.id,
-          positionSec: safeStart,
-          playing: true,
-        });
-      }
 
       let startedUrl = null;
       let switchedToFallback = false;
@@ -897,7 +1010,8 @@ export function useAudioEngine({
           track,
           urls: plan.directFallbackUrls,
           nextIndex: plan.directFallbackUrls.length > 0 ? 1 : 0,
-          triedOAuth: false,
+          triedOAuth: Boolean(plan.alreadyTriedOAuth),
+          triedPrimaryCors: Boolean(plan.useFallbackEl),
           requestId,
           activeUrl: plan.url,
           isAdvancing: false,
@@ -938,6 +1052,7 @@ export function useAudioEngine({
         if (requestId !== playRequestIdRef.current) return;
 
         setIsPlaying(true);
+        syncMediaSessionPosition(targetEl);
         if (onStatusMessage) onStatusMessage("");
         if (onSyncPush) {
           onSyncPush({
@@ -953,10 +1068,13 @@ export function useAudioEngine({
         if (err?.name === "AbortError") return;
 
         const q = fallbackCandidateQueueRef.current;
+        const canRetryCorsOnFallback = !useFallbackAudioRef.current && !q.triedPrimaryCors;
         if (
           q.track &&
           q.requestId === requestId &&
-          (q.nextIndex < q.urls.length || (!q.triedOAuth && q.track.drive_audio_id))
+          (canRetryCorsOnFallback ||
+            q.nextIndex < q.urls.length ||
+            (!q.triedOAuth && q.track.drive_audio_id))
         ) {
           switchedToFallback = true;
           tryNextFallbackSource(startedUrl);
@@ -986,6 +1104,7 @@ export function useAudioEngine({
       resolveInitialPlaybackPlan,
       ensureDesktopAudioGraph,
       applyVolumeWithFade,
+      syncMediaSessionPosition,
       tryNextFallbackSource,
     ]
   );
@@ -1006,7 +1125,6 @@ export function useAudioEngine({
     },
     [currentTrack, playTrack, onOpenLyrics]
   );
-
   const handleTogglePlay = useCallback(async () => {
     if (!currentTrack || isTrackLoadingRef.current) return;
     const audio = getActiveAudio();
@@ -1046,6 +1164,7 @@ export function useAudioEngine({
         if (playPromise !== undefined) await playPromise;
 
         setIsPlaying(true);
+        syncMediaSessionPosition(audio);
         if (onStatusMessage) onStatusMessage("");
         if (onSyncPush) {
           onSyncPush({
@@ -1057,9 +1176,13 @@ export function useAudioEngine({
       } catch (err) {
         if (err?.name === "AbortError") return;
         const q = fallbackCandidateQueueRef.current;
+        const canRetryCorsOnFallback =
+          !useFallbackAudioRef.current && !q.triedPrimaryCors;
         if (
           q.track &&
-          (q.nextIndex < q.urls.length || (!q.triedOAuth && q.track.drive_audio_id))
+          (canRetryCorsOnFallback ||
+            q.nextIndex < q.urls.length ||
+            (!q.triedOAuth && q.track.drive_audio_id))
         ) {
           tryNextFallbackSource(currentSourceUrlRef.current);
           return;
@@ -1083,6 +1206,9 @@ export function useAudioEngine({
       if (!isTrackLoadingRef.current) {
         audio.pause();
         setIsPlaying(false);
+        lastTimeStatePushMsRef.current = performance.now();
+        setCurrentTime(audio.currentTime);
+        syncMediaSessionPosition(audio);
         if (onSyncPush) {
           onSyncPush({
             trackId: currentTrack.id,
@@ -1099,14 +1225,12 @@ export function useAudioEngine({
     playTrack,
     ensureDesktopAudioGraph,
     applyVolumeWithFade,
+    syncMediaSessionPosition,
     tryNextFallbackSource,
     onSyncPush,
     onStatusMessage,
   ]);
 
-  /**
-   * Переход к следующему треку: по кругу по всему текущему списку (с учётом Smart Shuffle 70%).
-   */
   const handleNext = useCallback(() => {
     const list = visibleTracks.length > 0 ? visibleTracks : tracks;
     if (list.length === 0) return;
@@ -1165,11 +1289,6 @@ export function useAudioEngine({
     }
   }, [visibleTracks, tracks, shuffle, currentTrack, playTrack]);
 
-  /**
-   * Завершение текущего трека:
-   * - если кнопка повтора горит жёлтым (repeatMode === "one") — зацикливает текущий трек;
-   * - иначе (repeatMode === "all") — переходит к следующему треку по кругу.
-   */
   const handleTrackEnded = useCallback(() => {
     if (repeatModeRef.current === "one" && currentTrack) {
       const audio = getActiveAudio();
@@ -1179,12 +1298,14 @@ export function useAudioEngine({
         !isEmptyOrPageSrc(audio)
       ) {
         audio.currentTime = 0;
+        lastTimeStatePushMsRef.current = performance.now();
         setCurrentTime(0);
         applyVolumeWithFade();
         const p = audio.play();
         if (p !== undefined) {
           p.catch(() => playTrack(currentTrack, { recordHistory: false }));
         }
+        syncMediaSessionPosition(audio);
         if (onSyncPush) {
           onSyncPush({
             trackId: currentTrack.id,
@@ -1204,16 +1325,18 @@ export function useAudioEngine({
     getActiveAudio,
     applyVolumeWithFade,
     playTrack,
+    syncMediaSessionPosition,
     onSyncPush,
     handleNext,
   ]);
-
   const handlePrev = useCallback(() => {
     const audio = getActiveAudio();
     if (audio && audio.currentTime > 3) {
       audio.currentTime = 0;
+      lastTimeStatePushMsRef.current = performance.now();
       setCurrentTime(0);
       applyVolumeWithFade();
+      syncMediaSessionPosition(audio);
       if (onSyncPush) {
         onSyncPush({
           trackId: currentTrack?.id,
@@ -1253,6 +1376,7 @@ export function useAudioEngine({
     currentTrack,
     playTrack,
     applyVolumeWithFade,
+    syncMediaSessionPosition,
     onSyncPush,
   ]);
 
@@ -1260,10 +1384,20 @@ export function useAudioEngine({
     (time) => {
       const audio = getActiveAudio();
       if (!audio || isTrackLoadingRef.current) return;
-      const safeTime = Math.max(0, Number(time) || 0);
-      audio.currentTime = safeTime;
+      const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
+      const rawTime = Math.max(0, Number(time) || 0);
+      const safeTime = dur > 0 ? Math.min(rawTime, dur) : rawTime;
+
+      try {
+        audio.currentTime = safeTime;
+      } catch {
+        pendingSeekSecRef.current = safeTime;
+      }
+
+      lastTimeStatePushMsRef.current = performance.now();
       setCurrentTime(safeTime);
       applyVolumeWithFade();
+      syncMediaSessionPosition(audio);
 
       if (seekSyncDebounceRef.current) {
         clearTimeout(seekSyncDebounceRef.current);
@@ -1278,17 +1412,41 @@ export function useAudioEngine({
         }
       }, 350);
     },
-    [getActiveAudio, applyVolumeWithFade, onSyncPush]
+    [getActiveAudio, applyVolumeWithFade, syncMediaSessionPosition, onSyncPush]
   );
 
+  /**
+   * Фиксирует итоговую позицию после плавного перетаскивания ползунка (scrubbing):
+   * ровно один раз выставляет audio.currentTime, обновляет стейт и отправляет позицию в Supabase.
+   */
   const handleSeekCommit = useCallback(
     (time) => {
       if (seekSyncDebounceRef.current) {
         clearTimeout(seekSyncDebounceRef.current);
         seekSyncDebounceRef.current = null;
       }
-      const safeTime = Math.max(0, Number(time) || 0);
-      if (onSyncPush) {
+      const audio = getActiveAudio();
+      const dur =
+        audio && Number.isFinite(audio.duration) && audio.duration > 0
+          ? audio.duration
+          : 0;
+      const rawTime = Math.max(0, Number(time) || 0);
+      const safeTime = dur > 0 ? Math.min(rawTime, dur) : rawTime;
+
+      if (audio && !isTrackLoadingRef.current) {
+        try {
+          audio.currentTime = safeTime;
+        } catch {
+          pendingSeekSecRef.current = safeTime;
+        }
+        applyVolumeWithFade();
+        syncMediaSessionPosition(audio);
+      }
+
+      lastTimeStatePushMsRef.current = performance.now();
+      setCurrentTime(safeTime);
+
+      if (onSyncPush && currentTrackIdRef.current) {
         onSyncPush({
           trackId: currentTrackIdRef.current,
           positionSec: safeTime,
@@ -1296,10 +1454,9 @@ export function useAudioEngine({
         });
       }
     },
-    [onSyncPush]
+    [getActiveAudio, applyVolumeWithFade, syncMediaSessionPosition, onSyncPush]
   );
 
-  // Строго 2 состояния повтора: 'all' (список по кругу, кнопка потухшая) <-> 'one' (один трек, кнопка жёлтая)
   const cycleRepeat = useCallback(() => {
     setRepeatMode((prev) => (prev === "one" ? "all" : "one"));
   }, []);
@@ -1349,7 +1506,6 @@ export function useAudioEngine({
     };
 
     updateMetadata();
-
     const setHandler = (action, fn) => {
       try {
         navigator.mediaSession.setActionHandler(action, fn);
@@ -1364,14 +1520,12 @@ export function useAudioEngine({
     setHandler("nexttrack", () => handleNext());
     setHandler("seekto", (details) => {
       if (details.seekTime !== undefined) {
-        handleSeek(details.seekTime);
         handleSeekCommit(details.seekTime);
       }
     });
     setHandler("seekbackward", (details) => {
       const cur = getActiveAudio()?.currentTime || 0;
       const nextPos = Math.max(0, cur - (details.seekOffset || 10));
-      handleSeek(nextPos);
       handleSeekCommit(nextPos);
     });
     setHandler("seekforward", (details) => {
@@ -1379,7 +1533,6 @@ export function useAudioEngine({
       const cur = audio?.currentTime || 0;
       const dur = audio?.duration || cur;
       const nextPos = Math.min(dur, cur + (details.seekOffset || 10));
-      handleSeek(nextPos);
       handleSeekCommit(nextPos);
     });
 
@@ -1394,7 +1547,6 @@ export function useAudioEngine({
     handleTogglePlay,
     handlePrev,
     handleNext,
-    handleSeek,
     handleSeekCommit,
   ]);
 
@@ -1404,27 +1556,7 @@ export function useAudioEngine({
     }
   }, [authStatus, isPlaying]);
 
-  useEffect(() => {
-    if (
-      authStatus === "allowed" &&
-      "mediaSession" in navigator &&
-      "setPositionState" in navigator.mediaSession &&
-      Number.isFinite(duration) &&
-      duration > 0
-    ) {
-      try {
-        navigator.mediaSession.setPositionState({
-          duration,
-          playbackRate: 1,
-          position: Math.max(0, Math.min(currentTime, duration)),
-        });
-      } catch {
-        // Игнорируем расхождения при смене трека
-      }
-    }
-  }, [authStatus, currentTime, duration]);
-
-  // Слушатели событий для обоих тегов <audio>
+  // Слушатели событий для обоих тегов <audio> (без 4 глобальных ре-рендеров App в секунду)
   useEffect(() => {
     const primary = primaryAudioRef.current;
     const fallback = fallbackAudioRef.current;
@@ -1436,12 +1568,19 @@ export function useAudioEngine({
 
       const onTimeUpdate = () => {
         if (!isCurrentActive()) return;
-        setCurrentTime(audio.currentTime);
         applyVolumeWithFade();
+
+        const now = performance.now();
+        if (now - lastTimeStatePushMsRef.current >= TIME_STATE_SYNC_INTERVAL_MS) {
+          lastTimeStatePushMsRef.current = now;
+          setCurrentTime(audio.currentTime);
+        }
       };
       const onLoadedMetadata = () => {
         if (!isCurrentActive()) return;
-        setDuration(Number.isFinite(audio.duration) ? audio.duration : 0);
+        const dur = Number.isFinite(audio.duration) ? audio.duration : 0;
+        setDuration(dur);
+        syncMediaSessionPosition(audio);
       };
       const onEnded = () => {
         if (!isCurrentActive() || isTrackLoadingRef.current) return;
@@ -1450,11 +1589,15 @@ export function useAudioEngine({
       const onPlay = () => {
         if (!isCurrentActive()) return;
         setIsPlaying(true);
+        syncMediaSessionPosition(audio);
         if (onStatusMessage) onStatusMessage("");
       };
       const onPause = () => {
         if (!isCurrentActive()) return;
         setIsPlaying(false);
+        lastTimeStatePushMsRef.current = performance.now();
+        setCurrentTime(audio.currentTime);
+        syncMediaSessionPosition(audio);
       };
       const onError = () => {
         if (isEmptyOrPageSrc(audio)) return;
@@ -1489,6 +1632,7 @@ export function useAudioEngine({
     authStatus,
     handleTrackEnded,
     applyVolumeWithFade,
+    syncMediaSessionPosition,
     tryNextFallbackSource,
     onStatusMessage,
   ]);

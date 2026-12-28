@@ -16,10 +16,9 @@ import {
 
 /**
  * Содержимое бокового / выдвижного меню:
- * - Две крупные карточки в едином тёмном стиле: «Облачный диск» и «ЯНДЕКС» (без квадратных подложек иконок);
- * - Панель «ДРУЗЬЯ» без дублирующего верхнего заголовка, крупная кнопка «ДРУЗЬЯ» с плавно вращающимся ChevronDown;
- * - Кнопка «Удалённое» перенесена в нижнюю техническую панель (сразу после «Обновить список» и прямо над «Выйти»)
- *   в строчном стиле без счётчика цифр;
+ * - Две крупные карточки в едином тёмном стиле: «Облачный диск» и «ЯНДЕКС»;
+ * - Выезжающая панель «ДРУЗЬЯ» с плавно вращающимся ChevronDown;
+ * - Честный проп isMuted без сброса целевого уровня volume;
  * - Кнопка «Войти в Google Диск» появляется только при 401/403 приватного файла.
  */
 function SidebarContent({
@@ -41,6 +40,7 @@ function SidebarContent({
   onToggleSyncEnabled,
   onSyncNow,
   volume = 1,
+  isMuted = false,
   onToggleMute,
   isMobileDrawer,
   onCloseDrawer,
@@ -56,7 +56,8 @@ function SidebarContent({
     }
   }, [activeView.type]);
 
-  const isMuted = !Number.isFinite(volume) ? false : volume === 0;
+  const effectivelyMuted =
+    Boolean(isMuted) || (Number.isFinite(volume) && volume === 0);
   const isCloudActive =
     activeView.type === "my" || activeView.type === "liked";
   const isYandexActive =
@@ -100,7 +101,7 @@ function SidebarContent({
               : "opacity-100 scale-100"
           }`}
         >
-          {/* Карточка 1: Облачный диск (чистая иконка без квадратной подложки) */}
+          {/* Карточка 1: Облачный диск */}
           <button
             type="button"
             onClick={handleOpenCloudDisk}
@@ -130,7 +131,7 @@ function SidebarContent({
             </div>
           </button>
 
-          {/* Карточка 2: ЯНДЕКС (единый тёмный стиль без сплошной жёлтой заливки) */}
+          {/* Карточка 2: ЯНДЕКС */}
           <button
             type="button"
             onClick={handleOpenYandex}
@@ -160,8 +161,7 @@ function SidebarContent({
             </div>
           </button>
         </div>
-
-        {/* Выезжающая поверх разделов панель друзей (сразу список без дублирующего заголовка «ДРУЗЬЯ») */}
+        {/* Выезжающая поверх разделов панель друзей */}
         <div
           aria-hidden={!isFriendsOpen}
           className={`absolute inset-0 z-10 flex flex-col bg-[#181818] transition-all duration-300 ease-out ${
@@ -292,15 +292,19 @@ function SidebarContent({
             <button
               type="button"
               onClick={onToggleMute}
-              aria-label={isMuted ? "Включить звук" : "Отключить звук"}
-              title={isMuted ? "Вернуть сохранённую громкость" : "Отключить звук"}
+              aria-label={effectivelyMuted ? "Включить звук" : "Отключить звук"}
+              title={
+                effectivelyMuted
+                  ? "Вернуть сохранённую громкость"
+                  : "Отключить звук"
+              }
               className={`w-11 flex items-center justify-center border-l transition-colors shrink-0 ${
-                isMuted
+                effectivelyMuted
                   ? "text-red-500 border-red-500/50 bg-red-500/10 hover:bg-red-500/20"
                   : "border-[#2A2A2A] bg-[#181818] text-[#FFCC00] hover:bg-[#202020]"
               }`}
             >
-              {isMuted ? (
+              {effectivelyMuted ? (
                 <VolumeX size={15} strokeWidth={1.75} />
               ) : (
                 <Volume2 size={15} strokeWidth={1.75} />
@@ -308,7 +312,6 @@ function SidebarContent({
             </button>
           )}
         </div>
-
         {/* Компактное меню управления синхронизацией */}
         {isSyncMenuOpen && (
           <div className="px-4 py-3 bg-[#121212] border-b border-[#2A2A2A] space-y-2.5">
@@ -427,7 +430,7 @@ function SidebarContent({
   );
 }
 
-export default function Sidebar(props) {
+function Sidebar(props) {
   const { isMobileOpen = false, onCloseMobile } = props;
 
   return (
@@ -455,3 +458,5 @@ export default function Sidebar(props) {
     </>
   );
 }
+
+export default React.memo(Sidebar);
