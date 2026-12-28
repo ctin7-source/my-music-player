@@ -9,8 +9,12 @@ import {
 } from "lucide-react";
 import { getCoverObjectUrl } from "../lib/mediaCache";
 
-// Длительность удержания кнопки скачивания (мс) для открытия окна удаления из IndexedDB
-const LONG_PRESS_MS = 600;
+// Параметры двухуровневого удержания на белой/серой кнопке скачивания (!isCached)
+const HOLD_DELETE_MS = 800;
+const HOLD_VISUAL_DELAY_MS = 120;
+const HOLD_CLICK_CANCEL_MS = 220;
+const HOLD_RING_RADIUS = 14;
+const HOLD_RING_CIRCUMFERENCE = 2 * Math.PI * HOLD_RING_RADIUS;
 
 /**
  * Одна строка трека в списке:
@@ -18,7 +22,10 @@ const LONG_PRESS_MS = 600;
  * - Строго квадратная обложка без чёрных полос (aspect-square overflow-hidden + object-cover);
  * - Название и исполнитель;
  * - Кнопка «Сохранить» для треков из «Моей волны»;
- * - Кнопка офлайн-скачивания (короткий клик — скачать, удержание 600 мс — удалить из IndexedDB);
+ * - Кнопка офлайн-скачивания:
+ *   • короткий клик на !isCached — скачать в IndexedDB;
+ *   • короткий клик на isCached — сразу удалить из IndexedDB;
+ *   • удержание 800 мс на !isCached — SVG-прогресс по кругу и удаление из облака;
  * - Кнопка лайка («Любимое»).
  */
 function TrackRow({
@@ -33,50 +40,109 @@ function TrackRow({
   onSelect,
   onToggleLike,
   onToggleDownload,
-  onRequestDeleteCache,
+  onRequestCloudDelete,
   onSaveWaveTrack,
 }) {
   const [coverUrl, setCoverUrl] = useState(null);
-  const holdTimerRef = useRef(null);
-  const holdStartPosRef = useRef(null);
-  const longPressTriggeredRef = useRef(false);
+  const [isHolding, setIsHolding] = useState(false);
 
-  // Отменяет таймер долгого нажатия
-  const cancelLongPress = () => {
-    if (holdTimerRef.current) {
-      clearTimeout(holdTimerRef.current);
-      holdTimerRef.current = null;
+  const holdRafRef = useRef(null);
+  const holdStartTimeRef = useRef(0);
+  const holdStartPosRef = useRef(null);
+  const suppressNextClickRef = useRef(false);
+  const progressCircleRef = useRef(null);
+
+  // Сбрасывает анимацию удержания и таймер requestAnimationFrame
+  const stopHoldTracking = ({ suppressClick = false } = {}) => {
+    if (holdRafRef.current !== null) {
+      cancelAnimationFrame(holdRafRef.current);
+      holdRafRef.current = null;
     }
+    holdStartTimeRef.current = 0;
     holdStartPosRef.current = null;
+    if (suppressClick) {
+      suppressNextClickRef.current = true;
+    }
+    if (progressCircleRef.current) {
+      progressCircleRef.current.style.strokeDashoffset = String(
+        HOLD_RING_CIRCUMFERENCE
+      );
+    }
+    setIsHolding(false);
   };
 
   useEffect(() => {
-    return () => cancelLongPress();
+    return () => {
+      if (holdRafRef.current !== null) {
+        cancelAnimationFrame(holdRafRef.current);
+      }
+    };
   }, []);
 
-  // Запускает таймер удержания 600 мс на уже скачанном треке
-  const startLongPress = (clientX, clientY) => {
-    if (!isCached || isDownloading) return;
-    cancelLongPress();
-    longPressTriggeredRef.current = false;
+  // Если трек начал скачиваться или уже скачан — мгновенно сбрасываем состояние удержания
+  useEffect(() => {
+    if (isCached || isDownloading) {
+      stopHoldTracking();
+    }
+  }, [isCached, isDownloading]);
+
+  // Старт отслеживания удержания 800 мс (только когда трек НЕ скачан на устройство)
+  const startHoldTracking = (clientX, clientY) => {
+    suppressNextClickRef.current = false;
+    if (isCached || isDownloading) return;
+
+    stopHoldTracking();
+    const startTime = performance.now();
+    holdStartTimeRef.current = startTime;
     holdStartPosRef.current = { x: clientX, y: clientY };
-    holdTimerRef.current = setTimeout(() => {
-      holdTimerRef.current = null;
-      longPressTriggeredRef.current = true;
-      if (onRequestDeleteCache) {
-        onRequestDeleteCache(track);
+
+    const tick = (now) => {
+      if (!holdStartTimeRef.current) return;
+      const elapsed = now - startTime;
+
+      if (elapsed >= HOLD_VISUAL_DELAY_MS) {
+        setIsHolding(true);
+        const visualProgress = Math.min(
+          1,
+          (elapsed - HOLD_VISUAL_DELAY_MS) /
+            (HOLD_DELETE_MS - HOLD_VISUAL_DELAY_MS)
+        );
+        if (progressCircleRef.current) {
+          progressCircleRef.current.style.strokeDashoffset = String(
+            HOLD_RING_CIRCUMFERENCE * (1 - visualProgress)
+          );
+        }
       }
-    }, LONG_PRESS_MS);
+
+      if (elapsed >= HOLD_DELETE_MS) {
+        stopHoldTracking({ suppressClick: true });
+        if (onRequestCloudDelete) {
+          onRequestCloudDelete(track);
+        }
+        return;
+      }
+
+      holdRafRef.current = requestAnimationFrame(tick);
+    };
+
+    holdRafRef.current = requestAnimationFrame(tick);
   };
 
-  // Отменяет долгое нажатие при смещении пальца/курсора (например, при скролле списка)
-  const checkLongPressMove = (clientX, clientY) => {
-    if (!holdStartPosRef.current || !holdTimerRef.current) return;
+  // Отмена удержания при смещении курсора/пальца (короткий клик при этом не срабатывает)
+  const checkHoldMove = (clientX, clientY) => {
+    if (!holdStartPosRef.current || !holdStartTimeRef.current) return;
     const dx = Math.abs(clientX - holdStartPosRef.current.x);
     const dy = Math.abs(clientY - holdStartPosRef.current.y);
     if (dx > 8 || dy > 8) {
-      cancelLongPress();
+      stopHoldTracking({ suppressClick: true });
     }
+  };
+
+  // Отпускание пальца/мыши раньше 800 мс: если уже началось удержание — блокируем короткий клик
+  const finishHoldTracking = () => {
+    if (!holdStartTimeRef.current) return;
+    const elapsed = performance.now() - holdStartTimeRef.current;
+    stopHoldTracking({ suppressClick: elapsed >= HOLD_CLICK_CANCEL_MS });
   };
 
   // Загрузка квадратной мини-обложки из кэша или Google Диска
@@ -131,88 +197,58 @@ function TrackRow({
           />
         )}
       </div>
-
-      {/* Название трека и исполнитель */}
-      <div className="min-w-0 flex-1">
-        <div
-          className={`text-sm truncate ${
-            isActive
-              ? "font-semibold text-[#FFCC00]"
-              : "font-normal text-[#F5F5F5]"
-          }`}
-        >
-          {track.title}
-        </div>
-        <div className="text-xs text-[#8A8A8A] truncate">{track.artist}</div>
-      </div>
-
-      {/* Кнопка «Сохранить» для треков из «Моей волны» (переносит в ЯНДЕКС -> Мои треки) */}
-      {isYandexWaveTrack && onSaveWaveTrack && (
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onSaveWaveTrack(track);
-          }}
-          disabled={isSavingWave}
-          aria-label="Сохранить трек в постоянную библиотеку"
-          title="Сохранить в ЯНДЕКС → Мои треки"
-          className="flex items-center gap-1 px-2 py-1.5 bg-[#181818] border border-[#2A2A2A] text-[11px] font-medium text-[#F5F5F5] hover:border-[#FFCC00] hover:text-[#FFCC00] disabled:opacity-50 transition-colors shrink-0"
-        >
-          {isSavingWave ? (
-            <Loader2 size={13} strokeWidth={1.75} className="animate-spin" />
-          ) : (
-            <BookmarkPlus size={13} strokeWidth={1.75} />
-          )}
-          <span className="hidden sm:inline">Сохранить</span>
-        </button>
-      )}
-
-      {/* Кнопка офлайн-скачивания в стиле Яндекс Музыки (рядом с сердечком).
-          Короткий клик — скачать; удержание 600 мс на скачанном треке — окно удаления из IndexedDB */}
+      {/* Кнопка офлайн-скачивания (двухуровневая схема):
+          • короткий клик на !isCached — скачать в IndexedDB;
+          • короткий клик на isCached — сразу удалить из памяти устройства;
+          • удержание 800 мс на !isCached — круговая SVG-анимация и удаление из облака */}
       <button
         type="button"
         onPointerDown={(e) => {
           e.stopPropagation();
           if (e.pointerType === "touch") return;
-          startLongPress(e.clientX, e.clientY);
+          startHoldTracking(e.clientX, e.clientY);
         }}
         onPointerMove={(e) => {
           if (e.pointerType === "touch") return;
-          checkLongPressMove(e.clientX, e.clientY);
+          checkHoldMove(e.clientX, e.clientY);
         }}
         onPointerUp={(e) => {
           e.stopPropagation();
-          cancelLongPress();
+          if (e.pointerType === "touch") return;
+          finishHoldTracking();
         }}
-        onPointerLeave={cancelLongPress}
-        onPointerCancel={cancelLongPress}
+        onPointerLeave={() => {
+          if (holdStartTimeRef.current) {
+            stopHoldTracking({ suppressClick: true });
+          }
+        }}
+        onPointerCancel={() => stopHoldTracking({ suppressClick: true })}
         onTouchStart={(e) => {
           e.stopPropagation();
           const touch = e.touches?.[0];
           if (touch) {
-            startLongPress(touch.clientX, touch.clientY);
+            startHoldTracking(touch.clientX, touch.clientY);
           }
         }}
         onTouchMove={(e) => {
           const touch = e.touches?.[0];
           if (touch) {
-            checkLongPressMove(touch.clientX, touch.clientY);
+            checkHoldMove(touch.clientX, touch.clientY);
           }
         }}
         onTouchEnd={(e) => {
           e.stopPropagation();
-          cancelLongPress();
+          finishHoldTracking();
         }}
-        onTouchCancel={cancelLongPress}
+        onTouchCancel={() => stopHoldTracking({ suppressClick: true })}
         onContextMenu={(e) => e.preventDefault()}
         onClick={(e) => {
           e.stopPropagation();
-          if (longPressTriggeredRef.current) {
-            longPressTriggeredRef.current = false;
+          if (suppressNextClickRef.current) {
+            suppressNextClickRef.current = false;
             return;
           }
-          if (!isCached && onToggleDownload) {
+          if (onToggleDownload) {
             onToggleDownload(track);
           }
         }}
@@ -221,24 +257,55 @@ function TrackRow({
           isDownloading
             ? "Загрузка трека"
             : isCached
-            ? "Трек скачан (удерживайте для удаления из памяти устройства)"
-            : "Скачать трек для офлайна"
+            ? "Удалить трек из памяти устройства"
+            : "Скачать трек для офлайна (удерживайте 0.8 сек для удаления из облака)"
         }
         title={
           isDownloading
             ? "Загрузка в офлайн-хранилище..."
             : isCached
-            ? "Скачан в память устройства (удерживайте 0.6 сек для удаления)"
-            : "Скачать для прослушивания офлайн"
+            ? "Скачан на устройство (нажмите, чтобы удалить из памяти)"
+            : "Нажмите для скачивания офлайн · Удерживайте 0.8 сек для удаления из облака"
         }
-        className={`p-2 transition-colors shrink-0 select-none touch-manipulation disabled:cursor-wait ${
+        className={`relative w-8 h-8 flex items-center justify-center transition-colors shrink-0 select-none touch-manipulation disabled:cursor-wait ${
           isDownloading
             ? "text-[#F5F5F5]"
+            : isHolding
+            ? "text-[#EF4444]"
             : isCached
             ? "text-[#22C55E] hover:text-[#4ADE80]"
             : "text-[#8A8A8A] hover:text-[#FFFFFF]"
         }`}
       >
+        {isHolding && !isCached && !isDownloading && (
+          <svg
+            viewBox="0 0 32 32"
+            aria-hidden="true"
+            className="absolute inset-0 w-full h-full -rotate-90 pointer-events-none"
+          >
+            <circle
+              cx="16"
+              cy="16"
+              r={HOLD_RING_RADIUS}
+              fill="none"
+              stroke="rgba(239, 68, 68, 0.25)"
+              strokeWidth="2"
+            />
+            <circle
+              ref={progressCircleRef}
+              cx="16"
+              cy="16"
+              r={HOLD_RING_RADIUS}
+              fill="none"
+              stroke="#EF4444"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeDasharray={HOLD_RING_CIRCUMFERENCE}
+              strokeDashoffset={HOLD_RING_CIRCUMFERENCE}
+            />
+          </svg>
+        )}
+
         {isDownloading ? (
           <Loader2 size={16} strokeWidth={1.75} className="animate-spin" />
         ) : (
@@ -292,7 +359,7 @@ export default function TrackList({
   onSelectTrack,
   onToggleLike,
   onToggleDownload,
-  onRequestDeleteCache,
+  onRequestCloudDelete,
   statusMessage,
 }) {
   return (
@@ -394,7 +461,7 @@ export default function TrackList({
               onSelect={onSelectTrack}
               onToggleLike={onToggleLike}
               onToggleDownload={onToggleDownload}
-              onRequestDeleteCache={onRequestDeleteCache}
+              onRequestCloudDelete={onRequestCloudDelete}
               onSaveWaveTrack={onSaveWaveTrack}
             />
           ))
