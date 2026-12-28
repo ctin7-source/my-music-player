@@ -228,14 +228,21 @@ export function useAudioEngine({
 
   const revokeIfNotCached = useCallback((url) => {
     if (!url || !url.startsWith("blob:")) return;
+    if (currentSourceUrlRef.current === url || objectUrlRef.current === url) return;
     for (const cachedUrl of blobUrlCacheRef.current.values()) {
       if (cachedUrl === url) return;
     }
-    try {
-      URL.revokeObjectURL(url);
-    } catch {
-      // Игнорируем
-    }
+    setTimeout(() => {
+      if (currentSourceUrlRef.current === url || objectUrlRef.current === url) return;
+      for (const cachedUrl of blobUrlCacheRef.current.values()) {
+        if (cachedUrl === url) return;
+      }
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // Игнорируем
+      }
+    }, 3000);
   }, []);
 
   /**

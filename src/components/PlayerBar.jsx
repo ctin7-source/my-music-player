@@ -44,6 +44,37 @@ function KaraokeLyricsIcon({ size = 17, className = "" }) {
 /**
  * Форматирует секунды в строку вида m:ss.
  */
+
+function makeSmoothClock() {
+  let lastRaw = -1;
+  let anchor = 0;
+  let lastOut = -1;
+  return {
+    reset() {
+      lastRaw = -1;
+      lastOut = -1;
+    },
+    sample(audio, now, dur) {
+      const raw = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+      if (raw !== lastRaw) {
+        lastRaw = raw;
+        anchor = now;
+      }
+      let out = raw;
+      if (!audio.paused && audio.readyState >= 3) {
+        const dt = Math.min(0.12, Math.max(0, (now - anchor) / 1000));
+        out = raw + dt * (audio.playbackRate || 1);
+      }
+      if (dur > 0) out = Math.min(dur, out);
+      if (lastOut >= 0 && out < lastOut && lastOut - out < 0.15) {
+        return lastOut;
+      }
+      lastOut = out;
+      return out;
+    },
+  };
+}
+
 function formatTime(sec) {
   if (!Number.isFinite(sec) || sec < 0) return "0:00";
   const m = Math.floor(sec / 60);
@@ -134,6 +165,7 @@ export default function PlayerBar({
   // Синхронизация положения ползунка при паузе, смене трека или внешней перемотке
   useEffect(() => {
     if (
+      !isPlaying &&
       !isDraggingRef.current &&
       performance.now() >= commitGuardUntilRef.current
     ) {
@@ -144,29 +176,23 @@ export default function PlayerBar({
           : currentTime;
       paintProgress(liveTime, duration);
     }
-  }, [currentTime, duration, track?.id, audioRef, track, paintProgress]);
+  }, [isPlaying, currentTime, duration, track?.id, audioRef, track, paintProgress]);
 
   // Плавный цикл 60/120 FPS через requestAnimationFrame во время воспроизведения
   useEffect(() => {
     if (!isPlaying) return;
     let rafId = 0;
-
-    const tick = () => {
+    const clock = makeSmoothClock();
+    const tick = (now) => {
       const audio = audioRef?.current;
-      if (
-        audio &&
-        !isDraggingRef.current &&
-        performance.now() >= commitGuardUntilRef.current
-      ) {
-        const dur =
-          Number.isFinite(audio.duration) && audio.duration > 0
-            ? audio.duration
-            : duration;
-        paintProgress(audio.currentTime, dur);
+      if (audio && !isDraggingRef.current && now >= commitGuardUntilRef.current && !audio.seeking) {
+        const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : duration;
+        paintProgress(clock.sample(audio, now, dur), dur);
+      } else {
+        clock.reset();
       }
       rafId = requestAnimationFrame(tick);
     };
-
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
   }, [isPlaying, audioRef, duration, paintProgress]);
@@ -238,7 +264,7 @@ export default function PlayerBar({
     const committedTime = lastDragTimeRef.current;
     isDraggingRef.current = false;
     lastDragTimeRef.current = null;
-    commitGuardUntilRef.current = performance.now() + 140;
+    commitGuardUntilRef.current = performance.now() + 650;
     setIsDragging(false);
 
     if (onSeekCommit && Number.isFinite(committedTime)) {

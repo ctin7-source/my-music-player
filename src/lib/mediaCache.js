@@ -360,6 +360,7 @@ function coverKey(fileId) {
 }
 
 const coverMemoryUrls = new Map();
+const coverInflight = new Map();
 
 function rememberCoverMemoryUrl(fileId, url) {
   if (coverMemoryUrls.has(fileId)) {
@@ -367,7 +368,7 @@ function rememberCoverMemoryUrl(fileId, url) {
     coverMemoryUrls.delete(fileId);
     if (prev && prev !== url && prev.startsWith("blob:")) {
       try {
-        URL.revokeObjectURL(prev);
+        setTimeout(() => { try { URL.revokeObjectURL(prev); } catch {} }, 10000);
       } catch {
         // Игнорируем ошибку освобождения старого Blob URL
       }
@@ -381,7 +382,7 @@ function rememberCoverMemoryUrl(fileId, url) {
     coverMemoryUrls.delete(oldestKey);
     if (oldestUrl && oldestUrl.startsWith("blob:")) {
       try {
-        URL.revokeObjectURL(oldestUrl);
+        setTimeout(() => { try { URL.revokeObjectURL(oldestUrl); } catch {} }, 10000);
       } catch {
         // Игнорируем
       }
@@ -417,6 +418,13 @@ export async function getCoverObjectUrl(fileId, accessToken) {
     return cachedUrl;
   }
 
+  if (coverInflight.has(fileId)) return coverInflight.get(fileId);
+  const job = _loadCoverInternal(fileId, accessToken).finally(() => coverInflight.delete(fileId));
+  coverInflight.set(fileId, job);
+  return job;
+}
+
+async function _loadCoverInternal(fileId, accessToken) {
   const key = coverKey(fileId);
 
   if (typeof window !== "undefined" && "caches" in window) {

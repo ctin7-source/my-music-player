@@ -75,6 +75,37 @@ function formatOffsetLabel(offsetSec) {
   return `${sign}${clean.toFixed(1)}с`;
 }
 
+
+function makeSmoothClock() {
+  let lastRaw = -1;
+  let anchor = 0;
+  let lastOut = -1;
+  return {
+    reset() {
+      lastRaw = -1;
+      lastOut = -1;
+    },
+    sample(audio, now, dur) {
+      const raw = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+      if (raw !== lastRaw) {
+        lastRaw = raw;
+        anchor = now;
+      }
+      let out = raw;
+      if (!audio.paused && audio.readyState >= 3) {
+        const dt = Math.min(0.12, Math.max(0, (now - anchor) / 1000));
+        out = raw + dt * (audio.playbackRate || 1);
+      }
+      if (dur > 0) out = Math.min(dur, out);
+      if (lastOut >= 0 && out < lastOut && lastOut - out < 0.15) {
+        return lastOut;
+      }
+      lastOut = out;
+      return out;
+    },
+  };
+}
+
 function formatTime(sec) {
   if (!Number.isFinite(sec) || sec < 0) return "0:00";
   const m = Math.floor(sec / 60);
@@ -374,6 +405,7 @@ export default function LyricsView({
 
   useEffect(() => {
     if (
+      !isPlaying &&
       !isDraggingDeskBarRef.current &&
       performance.now() >= deskCommitGuardUntilRef.current
     ) {
@@ -384,28 +416,22 @@ export default function LyricsView({
           : currentTime;
       paintDeskProgress(liveTime, duration);
     }
-  }, [currentTime, duration, track?.id, audioRef, track, paintDeskProgress]);
+  }, [isPlaying, currentTime, duration, track?.id, audioRef, track, paintDeskProgress]);
 
   useEffect(() => {
     if (!isPlaying) return;
     let rafId = 0;
-
-    const tick = () => {
+    const clock = makeSmoothClock();
+    const tick = (now) => {
       const audio = audioRef?.current;
-      if (
-        audio &&
-        !isDraggingDeskBarRef.current &&
-        performance.now() >= deskCommitGuardUntilRef.current
-      ) {
-        const dur =
-          Number.isFinite(audio.duration) && audio.duration > 0
-            ? audio.duration
-            : duration;
-        paintDeskProgress(audio.currentTime, dur);
+      if (audio && !isDraggingDeskBarRef.current && now >= deskCommitGuardUntilRef.current && !audio.seeking) {
+        const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : duration;
+        paintDeskProgress(clock.sample(audio, now, dur), dur);
+      } else {
+        clock.reset();
       }
       rafId = requestAnimationFrame(tick);
     };
-
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
   }, [isPlaying, audioRef, duration, paintDeskProgress]);
@@ -476,7 +502,7 @@ export default function LyricsView({
     const committedTime = lastDeskDragTimeRef.current;
     isDraggingDeskBarRef.current = false;
     lastDeskDragTimeRef.current = null;
-    deskCommitGuardUntilRef.current = performance.now() + 140;
+    deskCommitGuardUntilRef.current = performance.now() + 650;
     setIsDraggingDeskBar(false);
 
     if (onSeekCommit && Number.isFinite(committedTime)) {
@@ -767,7 +793,7 @@ export default function LyricsView({
   }, [isPlaying, parsed, audioRef, syncTimeDerivedState]);
 
   const searchUrl = useMemo(() => {
-    const googleBase = "https://" + "https://google.com";
+    const googleBase = "https://" + "www.google.com";
     if (!track) return googleBase;
     const { title, artist } = cleanTrackMetadata(track.title, track.artist);
     const query = [artist, title || track.title, "текст песни lyrics"]
