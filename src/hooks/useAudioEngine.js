@@ -18,6 +18,24 @@ const TIME_STATE_SYNC_INTERVAL_MS = 1000;
 // Предотвращает повторный вызов createMediaElementSource (InvalidStateError) при переподключении / HMR
 const mediaSourceMap = new WeakMap();
 
+const DRIVE_DIRECT_HOSTS = [
+  ["drive", "google", "com"].join("."),
+  ["drive", "usercontent", "google", "com"].join("."),
+  ["docs", "google", "com"].join("."),
+  ["googleusercontent", "com"].join("."),
+];
+
+function isDirectGoogleDriveUrl(url) {
+  if (!url || typeof url !== "string") return false;
+  if (url.startsWith("blob:")) return false;
+  const lower = url.toLowerCase();
+  if (lower.includes("uc?export=download") || lower.includes("export=download")) {
+    return true;
+  }
+  return DRIVE_DIRECT_HOSTS.some((host) => lower.includes(host));
+}
+
+
 /**
  * Определяет мобильное устройство (смартфон/планшет или узкий экран < 768px).
  * На мобильных отключается Web Audio API и ограничивается потолок громкости 0.82.
@@ -547,7 +565,7 @@ export function useAudioEngine({
           url: directUrls[0],
           directFallbackUrls: directUrls,
           // На ПК сначала пробуем primaryAudioRef (Web Audio API), на мобильных — сразу fallbackAudioRef
-          useFallbackEl: mobile && Boolean(track.drive_audio_id),
+          useFallbackEl: Boolean(track.drive_audio_id) || isDirectGoogleDriveUrl(directUrls[0]),
           alreadyTriedOAuth: false,
         };
       }
@@ -1142,7 +1160,9 @@ export function useAudioEngine({
       return;
     }
 
-    ensureDesktopAudioGraph();
+    if (!useFallbackAudioRef.current && !isDirectGoogleDriveUrl(currentSourceUrlRef.current)) {
+      ensureDesktopAudioGraph();
+    }
     applyVolumeWithFade();
 
     if (audio.paused) {

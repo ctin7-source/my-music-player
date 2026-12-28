@@ -232,7 +232,7 @@ export async function fetchAuthorizedDriveAudioBlob(fileId, accessToken) {
   }
 
   const encodedId = encodeURIComponent(fileId);
-  const apiBase = "https://" + "https://googleapis.com";
+  const apiBase = "https://" + "www.googleapis.com" + "/drive/v3/files/";
   const apiUrl = apiBase + encodedId + "?alt=media";
 
   const res = await fetch(apiUrl, {
