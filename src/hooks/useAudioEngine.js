@@ -26,14 +26,27 @@ export function isMobileDevice() {
 }
 
 /**
- * Безопасно останавливает и полностью очищает элемент <audio>.
+ * Проверяет, пуст ли источник <audio> (либо сброшен на текущий URL страницы).
+ */
+function isEmptyOrPageSrc(audio) {
+  if (!audio) return true;
+  const attrSrc = audio.getAttribute("src");
+  if (!attrSrc || attrSrc.trim() === "") return true;
+  if (typeof window !== "undefined" && audio.src === window.location.href) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Безопасно останавливает и полностью очищает элемент <audio>,
+ * не записывая пустой src="" (чтобы не провоцировать ложный error с URL страницы).
  */
 export function stopAndClearAudioElement(audio) {
   if (!audio) return;
   try {
     audio.pause();
     audio.removeAttribute("src");
-    audio.src = "";
     audio.load();
   } catch {
     // Игнорируем ошибки сброса пустого аудиоэлемента
@@ -56,7 +69,8 @@ function readSavedVolume() {
  * - primaryAudioRef + fallbackAudioRef (CORS-резерв и прямые ссылки Google Drive без OAuth);
  * - Web Audio API (эквалайзер «Поп» + компрессор только для ПК);
  * - потолок громкости 0.82 на телефоне и плавный fade-out за 4 секунды до конца;
- * - оперативный blobUrlCache, IndexedDB, Smart Shuffle 70% и Media Session API.
+ * - оперативный blobUrlCache, IndexedDB, Smart Shuffle 70% и Media Session API;
+ * - тихий перебор резервных ссылок без ложных ошибок при сбросе источника.
  */
 export function useAudioEngine({
   authStatus,
@@ -101,6 +115,8 @@ export function useAudioEngine({
     nextIndex: 0,
     triedOAuth: false,
     requestId: 0,
+    activeUrl: null,
+    isAdvancing: false,
   });
 
   // Актуальные ref-снимки
@@ -423,134 +439,177 @@ export function useAudioEngine({
   );
 
   /**
-   * Поочерёдно пробует резервные прямые ссылки Google Drive при ошибке загрузки.
-   * Только если ВСЕ прямые ссылки не сработали (приватный файл друга 401/403),
-   * пробует имеющийся OAuth-токен или просит пользователя вручную войти в Google Диск.
+   * Поочерёдно пробует резервные прямые ссылки Google Drive при ошибке загрузки,
+   * НЕ выставляя текст ошибки на промежуточных попытках.
+   * Ошибка записывается только когда ВСЕ доступные ссылки (включая OAuth-резерв) исчерпаны.
    */
-  const tryNextFallbackSource = useCallback(async () => {
-    const queue = fallbackCandidateQueueRef.current;
-    if (!queue.track || queue.requestId !== playRequestIdRef.current) return;
+  const tryNextFallbackSource = useCallback(
+    async (failedUrl = null) => {
+      const queue = fallbackCandidateQueueRef.current;
+      if (!queue.track || queue.requestId !== playRequestIdRef.current) return;
 
-    const primary = primaryAudioRef.current;
-    const fallback = fallbackAudioRef.current;
-    if (!primary || !fallback) return;
+      // Защита от двойного срабатывания (когда одновременно приходят play() reject и onerror)
+      if (queue.isAdvancing) return;
+      if (failedUrl && queue.activeUrl && failedUrl !== queue.activeUrl) return;
 
-    const shouldPlay = isPlayingRef.current || isTrackLoadingRef.current;
-    const resumePos = Math.max(
-      0,
-      Number(getActiveAudio()?.currentTime) || pendingSeekSecRef.current || 0
-    );
+      const primary = primaryAudioRef.current;
+      const fallback = fallbackAudioRef.current;
+      if (!primary || !fallback) return;
 
-    // 1. Сначала пробуем следующую прямую резервную ссылку Google Drive
-    if (queue.nextIndex < queue.urls.length) {
-      const nextUrl = queue.urls[queue.nextIndex];
-      queue.nextIndex += 1;
+      queue.isAdvancing = true;
 
-      stopAndClearAudioElement(primary);
-      useFallbackAudioRef.current = true;
-      activeAudioProxyRef.current = fallback;
-      setUseFallbackAudio(true);
+      const shouldPlay = isPlayingRef.current || isTrackLoadingRef.current;
+      const resumePos = Math.max(
+        0,
+        Number(getActiveAudio()?.currentTime) || pendingSeekSecRef.current || 0
+      );
 
-      currentSourceUrlRef.current = nextUrl;
-      fallback.src = nextUrl;
-      applyVolumeWithFade();
+      // 1. Перебираем оставшиеся прямые резервные ссылки без вывода ошибки в UI
+      if (queue.nextIndex < queue.urls.length) {
+        const nextUrl = queue.urls[queue.nextIndex];
+        queue.nextIndex += 1;
+        queue.activeUrl = nextUrl;
 
-      if (resumePos > 0) {
-        const seekOnReady = () => {
-          if (Number.isFinite(fallback.duration)) {
-            fallback.currentTime = Math.min(resumePos, fallback.duration);
-          }
-        };
-        fallback.addEventListener("loadedmetadata", seekOnReady, { once: true });
-      }
+        stopAndClearAudioElement(primary);
+        useFallbackAudioRef.current = true;
+        activeAudioProxyRef.current = fallback;
+        setUseFallbackAudio(true);
 
-      if (shouldPlay) {
-        try {
-          await fallback.play();
-          setIsPlaying(true);
-        } catch {
-          // Если эта ссылка тоже не подошла — обработчик error вызовет следующую
+        currentSourceUrlRef.current = nextUrl;
+        fallback.src = nextUrl;
+        applyVolumeWithFade();
+
+        if (resumePos > 0) {
+          const seekOnReady = () => {
+            if (Number.isFinite(fallback.duration)) {
+              fallback.currentTime = Math.min(resumePos, fallback.duration);
+            }
+          };
+          fallback.addEventListener("loadedmetadata", seekOnReady, {
+            once: true,
+          });
         }
-      }
-      return;
-    }
 
-    // 2. Все прямые ссылки исчерпаны: проверяем OAuth (только если токен уже есть, без фонового popup!)
-    if (!queue.triedOAuth && queue.track.drive_audio_id) {
-      queue.triedOAuth = true;
-      const existingToken = accessTokenRef.current;
+        queue.isAdvancing = false;
 
-      if (existingToken) {
-        try {
-          const blobUrl = await getAudioObjectUrl(
-            String(queue.track.id),
-            queue.track.drive_audio_id,
-            existingToken
-          );
-          if (queue.requestId !== playRequestIdRef.current) {
-            revokeIfNotCached(blobUrl);
-            return;
-          }
-
-          setCachedBlobUrl(String(queue.track.id), blobUrl);
-          stopAndClearAudioElement(fallback);
-          useFallbackAudioRef.current = false;
-          activeAudioProxyRef.current = primary;
-          setUseFallbackAudio(false);
-
-          objectUrlRef.current = blobUrl;
-          currentSourceUrlRef.current = blobUrl;
-          loadedTrackIdRef.current = String(queue.track.id);
-
-          ensureDesktopAudioGraph();
-          primary.src = blobUrl;
-          applyVolumeWithFade();
-
-          if (resumePos > 0) {
-            primary.addEventListener(
-              "loadedmetadata",
-              () => {
-                if (Number.isFinite(primary.duration)) {
-                  primary.currentTime = Math.min(resumePos, primary.duration);
-                }
-              },
-              { once: true }
-            );
-          }
-
-          if (shouldPlay) {
-            await primary.play();
+        if (shouldPlay) {
+          try {
+            const p = fallback.play();
+            playPromiseRef.current = p;
+            if (p !== undefined) await p;
+            if (queue.requestId !== playRequestIdRef.current) return;
             setIsPlaying(true);
+            isTrackLoadingRef.current = false;
+            if (onStatusMessage) onStatusMessage("");
+          } catch (err) {
+            if (
+              queue.requestId !== playRequestIdRef.current ||
+              err?.name === "AbortError"
+            ) {
+              return;
+            }
+            // Тихо переходим к следующей ссылке без показа промежуточной ошибки
+            tryNextFallbackSource(nextUrl);
           }
-          return;
-        } catch {
-          // Токен истёк или доступ запрещён -> переходим к уведомлению о приватном файле
         }
+        return;
       }
 
-      // Приватный файл (401/403) после всех резервных ссылок -> показываем кнопку входа в Google Диск
+      // 2. Все прямые ссылки исчерпаны: проверяем OAuth (только если токен уже есть, без фонового popup!)
+      if (!queue.triedOAuth && queue.track.drive_audio_id) {
+        queue.triedOAuth = true;
+        const existingToken = accessTokenRef.current;
+
+        if (existingToken) {
+          try {
+            const blobUrl = await getAudioObjectUrl(
+              String(queue.track.id),
+              queue.track.drive_audio_id,
+              existingToken
+            );
+            if (queue.requestId !== playRequestIdRef.current) {
+              revokeIfNotCached(blobUrl);
+              queue.isAdvancing = false;
+              return;
+            }
+
+            setCachedBlobUrl(String(queue.track.id), blobUrl);
+            stopAndClearAudioElement(fallback);
+            useFallbackAudioRef.current = false;
+            activeAudioProxyRef.current = primary;
+            setUseFallbackAudio(false);
+
+            objectUrlRef.current = blobUrl;
+            currentSourceUrlRef.current = blobUrl;
+            queue.activeUrl = blobUrl;
+            loadedTrackIdRef.current = String(queue.track.id);
+
+            ensureDesktopAudioGraph();
+            primary.src = blobUrl;
+            applyVolumeWithFade();
+
+            if (resumePos > 0) {
+              primary.addEventListener(
+                "loadedmetadata",
+                () => {
+                  if (Number.isFinite(primary.duration)) {
+                    primary.currentTime = Math.min(resumePos, primary.duration);
+                  }
+                },
+                { once: true }
+              );
+            }
+
+            queue.isAdvancing = false;
+
+            if (shouldPlay) {
+              const p = primary.play();
+              playPromiseRef.current = p;
+              if (p !== undefined) await p;
+              if (queue.requestId !== playRequestIdRef.current) return;
+              setIsPlaying(true);
+              isTrackLoadingRef.current = false;
+              if (onStatusMessage) onStatusMessage("");
+            }
+            return;
+          } catch {
+            // Токен истёк или доступ запрещён -> все источники исчерпаны
+          }
+        }
+
+        // Приватный файл (401/403) после исчерпания всех резервных ссылок -> показываем кнопку входа
+        queue.isAdvancing = false;
+        setIsPlaying(false);
+        isTrackLoadingRef.current = false;
+        if (onDriveAuthRequired) onDriveAuthRequired();
+        if (onStatusMessage) {
+          onStatusMessage(
+            "Этот приватный файл на Google Диске требует авторизации — нажми «Войти в Google Диск»."
+          );
+        }
+        return;
+      }
+
+      // 3. Все доступные ссылки для трека исчерпаны и аудио так и не запустилось
+      queue.isAdvancing = false;
       setIsPlaying(false);
       isTrackLoadingRef.current = false;
-      if (onDriveAuthRequired) onDriveAuthRequired();
       if (onStatusMessage) {
         onStatusMessage(
-          "Этот приватный файл на Google Диске требует авторизации — нажми «Войти в Google Диск»."
+          "Не удалось воспроизвести трек: все доступные источники недоступны."
         );
       }
-      return;
-    }
-
-    setIsPlaying(false);
-    isTrackLoadingRef.current = false;
-  }, [
-    getActiveAudio,
-    applyVolumeWithFade,
-    revokeIfNotCached,
-    setCachedBlobUrl,
-    ensureDesktopAudioGraph,
-    onDriveAuthRequired,
-    onStatusMessage,
-  ]);
+    },
+    [
+      getActiveAudio,
+      applyVolumeWithFade,
+      revokeIfNotCached,
+      setCachedBlobUrl,
+      ensureDesktopAudioGraph,
+      onDriveAuthRequired,
+      onStatusMessage,
+    ]
+  );
 
   /**
    * Полный сброс обоих <audio> и состояния движка (при выходе или удалении активного трека).
@@ -565,7 +624,13 @@ export function useAudioEngine({
       nextIndex: 0,
       triedOAuth: false,
       requestId: 0,
+      activeUrl: null,
+      isAdvancing: false,
     };
+
+    currentSourceUrlRef.current = null;
+    loadedTrackIdRef.current = null;
+    pendingSeekSecRef.current = null;
 
     stopAndClearAudioElement(primaryAudioRef.current);
     stopAndClearAudioElement(fallbackAudioRef.current);
@@ -577,9 +642,6 @@ export function useAudioEngine({
       revokeIfNotCached(objectUrlRef.current);
       objectUrlRef.current = null;
     }
-    currentSourceUrlRef.current = null;
-    loadedTrackIdRef.current = null;
-    pendingSeekSecRef.current = null;
 
     setCurrentTrackId(null);
     setIsPlaying(false);
@@ -590,19 +652,22 @@ export function useAudioEngine({
   /**
    * Точно сдвигает позицию текущего открытого трека (при синхронизации с другого устройства).
    */
-  const applyRemotePositionToCurrent = useCallback((remotePos) => {
-    const audio = getActiveAudio();
-    if (!audio) return false;
-    const dur = Number.isFinite(audio.duration) ? audio.duration : 0;
-    const clamped = dur > 0 ? Math.min(remotePos, dur) : Math.max(0, remotePos);
-    try {
-      audio.currentTime = clamped;
-    } catch {
-      pendingSeekSecRef.current = clamped;
-    }
-    setCurrentTime(clamped);
-    return true;
-  }, [getActiveAudio]);
+  const applyRemotePositionToCurrent = useCallback(
+    (remotePos) => {
+      const audio = getActiveAudio();
+      if (!audio) return false;
+      const dur = Number.isFinite(audio.duration) ? audio.duration : 0;
+      const clamped = dur > 0 ? Math.min(remotePos, dur) : Math.max(0, remotePos);
+      try {
+        audio.currentTime = clamped;
+      } catch {
+        pendingSeekSecRef.current = clamped;
+      }
+      setCurrentTime(clamped);
+      return true;
+    },
+    [getActiveAudio]
+  );
 
   /**
    * Загружает новый трек на паузе на точную секунду (с полным сбросом обоих <audio>).
@@ -619,6 +684,8 @@ export function useAudioEngine({
       const safeTarget =
         Number.isFinite(targetSec) && targetSec > 0 ? targetSec : 0;
 
+      currentSourceUrlRef.current = null;
+      loadedTrackIdRef.current = null;
       stopAndClearAudioElement(primary);
       stopAndClearAudioElement(fallback);
       useFallbackAudioRef.current = false;
@@ -629,8 +696,6 @@ export function useAudioEngine({
         revokeIfNotCached(objectUrlRef.current);
         objectUrlRef.current = null;
       }
-      currentSourceUrlRef.current = null;
-      loadedTrackIdRef.current = null;
 
       setIsPlaying(false);
       setCurrentTrackId(track.id);
@@ -656,6 +721,8 @@ export function useAudioEngine({
           nextIndex: plan.directFallbackUrls.length > 0 ? 1 : 0,
           triedOAuth: false,
           requestId,
+          activeUrl: plan.url,
+          isAdvancing: false,
         };
 
         objectUrlRef.current = plan.url.startsWith("blob:") ? plan.url : null;
@@ -735,6 +802,11 @@ export function useAudioEngine({
           ? startPositionSec
           : 0;
 
+      // Сбрасываем ссылки ДО очистки элементов, чтобы любые события сброса игнорировались
+      currentSourceUrlRef.current = null;
+      loadedTrackIdRef.current = null;
+      pendingSeekSecRef.current = safeStart > 0 ? safeStart : null;
+
       stopAndClearAudioElement(primary);
       stopAndClearAudioElement(fallback);
       useFallbackAudioRef.current = false;
@@ -745,9 +817,6 @@ export function useAudioEngine({
         revokeIfNotCached(objectUrlRef.current);
         objectUrlRef.current = null;
       }
-      currentSourceUrlRef.current = null;
-      loadedTrackIdRef.current = null;
-      pendingSeekSecRef.current = safeStart > 0 ? safeStart : null;
 
       setCurrentTrackId(track.id);
       setCurrentTime(safeStart);
@@ -761,6 +830,9 @@ export function useAudioEngine({
           playing: true,
         });
       }
+
+      let startedUrl = null;
+      let switchedToFallback = false;
 
       try {
         const plan = await resolveInitialPlaybackPlan(track);
@@ -780,12 +852,15 @@ export function useAudioEngine({
           nextIndex: plan.directFallbackUrls.length > 0 ? 1 : 0,
           triedOAuth: false,
           requestId,
+          activeUrl: plan.url,
+          isAdvancing: false,
         };
 
         if (!plan.useFallbackEl) {
           ensureDesktopAudioGraph();
         }
 
+        startedUrl = plan.url;
         objectUrlRef.current = plan.url.startsWith("blob:") ? plan.url : null;
         currentSourceUrlRef.current = plan.url;
         loadedTrackIdRef.current = String(track.id);
@@ -816,6 +891,7 @@ export function useAudioEngine({
         if (requestId !== playRequestIdRef.current) return;
 
         setIsPlaying(true);
+        if (onStatusMessage) onStatusMessage("");
         if (onSyncPush) {
           onSyncPush({
             trackId: track.id,
@@ -832,12 +908,20 @@ export function useAudioEngine({
       } catch (err) {
         if (requestId !== playRequestIdRef.current) return;
         if (err?.name === "AbortError") return;
-        // Если есть резервные ссылки или OAuth-фоллбэк — пробуем их, не показывая ошибку заранее
+
+        // Если остались резервные ссылки или OAuth-фоллбэк — переходим к ним тихо, без ошибки в UI
         const q = fallbackCandidateQueueRef.current;
-        if (q.track && (q.nextIndex < q.urls.length || !q.triedOAuth)) {
-          tryNextFallbackSource();
+        if (
+          q.track &&
+          q.requestId === requestId &&
+          (q.nextIndex < q.urls.length || (!q.triedOAuth && q.track.drive_audio_id))
+        ) {
+          switchedToFallback = true;
+          tryNextFallbackSource(startedUrl);
           return;
         }
+
+        // Показываем ошибку только если все доступные ссылки исчерпаны
         setIsPlaying(false);
         if (onStatusMessage) {
           onStatusMessage(
@@ -847,7 +931,9 @@ export function useAudioEngine({
       } finally {
         if (requestId === playRequestIdRef.current) {
           playPromiseRef.current = null;
-          isTrackLoadingRef.current = false;
+          if (!switchedToFallback) {
+            isTrackLoadingRef.current = false;
+          }
         }
       }
     },
@@ -888,7 +974,8 @@ export function useAudioEngine({
 
     if (
       String(loadedTrackIdRef.current) !== String(currentTrack.id) ||
-      !currentSourceUrlRef.current
+      !currentSourceUrlRef.current ||
+      isEmptyOrPageSrc(audio)
     ) {
       playTrack(currentTrack, {
         recordHistory: false,
@@ -919,6 +1006,7 @@ export function useAudioEngine({
         if (playPromise !== undefined) await playPromise;
 
         setIsPlaying(true);
+        if (onStatusMessage) onStatusMessage("");
         if (onSyncPush) {
           onSyncPush({
             trackId: currentTrack.id,
@@ -927,7 +1015,16 @@ export function useAudioEngine({
           });
         }
       } catch (err) {
-        if (err?.name !== "AbortError" && onStatusMessage) {
+        if (err?.name === "AbortError") return;
+        const q = fallbackCandidateQueueRef.current;
+        if (
+          q.track &&
+          (q.nextIndex < q.urls.length || (!q.triedOAuth && q.track.drive_audio_id))
+        ) {
+          tryNextFallbackSource(currentSourceUrlRef.current);
+          return;
+        }
+        if (onStatusMessage) {
           onStatusMessage(
             "Ошибка воспроизведения: " + (err?.message || String(err))
           );
@@ -962,6 +1059,7 @@ export function useAudioEngine({
     playTrack,
     ensureDesktopAudioGraph,
     applyVolumeWithFade,
+    tryNextFallbackSource,
     onSyncPush,
     onStatusMessage,
   ]);
@@ -1274,14 +1372,17 @@ export function useAudioEngine({
       const onPlay = () => {
         if (!isCurrentActive()) return;
         setIsPlaying(true);
+        if (onStatusMessage) onStatusMessage("");
       };
       const onPause = () => {
         if (!isCurrentActive()) return;
         setIsPlaying(false);
       };
       const onError = () => {
+        // Полностью игнорируем ложные ошибки при пустом src="" или совпадении с window.location.href
+        if (isEmptyOrPageSrc(audio)) return;
         if (!isCurrentActive() || !currentSourceUrlRef.current) return;
-        tryNextFallbackSource();
+        tryNextFallbackSource(audio.getAttribute("src"));
       };
 
       audio.addEventListener("timeupdate", onTimeUpdate);
@@ -1307,7 +1408,13 @@ export function useAudioEngine({
       detachPrimary();
       detachFallback();
     };
-  }, [authStatus, handleNext, applyVolumeWithFade, tryNextFallbackSource]);
+  }, [
+    authStatus,
+    handleNext,
+    applyVolumeWithFade,
+    tryNextFallbackSource,
+    onStatusMessage,
+  ]);
 
   return {
     primaryAudioRef,

@@ -11,18 +11,16 @@ import {
   Volume2,
   VolumeX,
   Trash2,
-  ChevronUp,
   ChevronDown,
 } from "lucide-react";
 
 /**
  * Содержимое бокового / выдвижного меню:
- * - Единый минималистичный стиль карточек «Облачный диск» и «ЯНДЕКС» (чистые иконки без квадратных рамок,
- *   тёмный фон bg-[#121212], жёлтая рамка и иконка у активной карточки);
- * - Пункт «🗑 Удалённое» со счётчиком чёрного списка;
- * - Кнопка «ДРУЗЬЯ» с плавно раскрывающейся панелью и стрелкой ChevronUp/ChevronDown (без «Назад к разделам»);
- * - Кнопка «Войти в Google Диск» скрыта при обычной работе и появляется только при 401/403 приватного файла;
- * - Крупная нижняя кнопка «Выйти».
+ * - Две крупные карточки в едином тёмном стиле: «Облачный диск» и «ЯНДЕКС» (без квадратных подложек иконок);
+ * - Панель «ДРУЗЬЯ» без дублирующего верхнего заголовка, крупная кнопка «ДРУЗЬЯ» с плавно вращающимся ChevronDown;
+ * - Кнопка «Удалённое» перенесена в нижнюю техническую панель (сразу после «Обновить список» и прямо над «Выйти»)
+ *   в строчном стиле без счётчика цифр;
+ * - Кнопка «Войти в Google Диск» появляется только при 401/403 приватного файла.
  */
 function SidebarContent({
   activeView = { type: "my" },
@@ -30,7 +28,6 @@ function SidebarContent({
   myCount = 0,
   yandexWaveCount = 0,
   yandexLikesCount = 0,
-  deletedCount = 0,
   friends = [],
   currentUserName,
   needsDriveReauth = false,
@@ -49,13 +46,13 @@ function SidebarContent({
   onCloseDrawer,
 }) {
   const [isSyncMenuOpen, setIsSyncMenuOpen] = useState(false);
-  const [isFriendsPanelOpen, setIsFriendsPanelOpen] = useState(
+  const [isFriendsOpen, setIsFriendsOpen] = useState(
     () => activeView.type === "friend"
   );
 
   useEffect(() => {
     if (activeView.type === "friend") {
-      setIsFriendsPanelOpen(true);
+      setIsFriendsOpen(true);
     }
   }, [activeView.type]);
 
@@ -76,12 +73,12 @@ function SidebarContent({
   };
 
   const handleOpenCloudDisk = () => {
-    setIsFriendsPanelOpen(false);
+    setIsFriendsOpen(false);
     handleSelect({ type: "my" });
   };
 
   const handleOpenYandex = () => {
-    setIsFriendsPanelOpen(false);
+    setIsFriendsOpen(false);
     if (activeView.type === "yandex_likes") {
       handleSelect({ type: "yandex_likes" });
     } else if (yandexWaveCount > 0 || yandexLikesCount === 0) {
@@ -95,10 +92,10 @@ function SidebarContent({
     <div className="flex flex-col justify-between h-full bg-[#181818] text-[#F5F5F5]">
       {/* Основная область с плавно выезжающей панелью друзей поверх карточек разделов */}
       <div className="relative flex-1 min-h-0 overflow-hidden">
-        {/* Базовый слой: две карточки в едином тёмном стиле + «Удалённое» */}
+        {/* Базовый слой: две карточки «Облачный диск» и «ЯНДЕКС» в едином тёмном стиле */}
         <div
           className={`h-full overflow-y-auto p-3 flex flex-col gap-2.5 transition-all duration-300 ease-out ${
-            isFriendsPanelOpen
+            isFriendsOpen
               ? "opacity-20 scale-[0.98] pointer-events-none"
               : "opacity-100 scale-100"
           }`}
@@ -162,53 +159,17 @@ function SidebarContent({
               </div>
             </div>
           </button>
-
-          {/* Раздел «🗑 Удалённое» со счётчиком чёрного списка */}
-          <button
-            type="button"
-            onClick={() => {
-              setIsFriendsPanelOpen(false);
-              handleSelect({ type: "deleted" });
-            }}
-            className={`w-full flex items-center justify-between gap-3 px-3.5 py-3 text-sm font-medium bg-[#121212] border transition-colors ${
-              isDeletedActive
-                ? "border-[#FFCC00] text-[#FFFFFF]"
-                : "border-[#2A2A2A] text-[#8A8A8A] hover:text-[#F5F5F5] hover:bg-[#161616]"
-            }`}
-          >
-            <span className="flex items-center gap-2.5 truncate">
-              <Trash2
-                size={16}
-                strokeWidth={1.75}
-                className={
-                  isDeletedActive ? "text-[#FFCC00] shrink-0" : "shrink-0"
-                }
-              />
-              <span className="truncate">Удалённое</span>
-            </span>
-            <span className="text-xs text-[#8A8A8A] tabular-nums shrink-0">
-              {deletedCount}
-            </span>
-          </button>
         </div>
 
-        {/* Выезжающая поверх разделов панель «ДРУЗЬЯ» (без верхней кнопки «← Назад к разделам») */}
+        {/* Выезжающая поверх разделов панель друзей (сразу список без дублирующего заголовка «ДРУЗЬЯ») */}
         <div
-          aria-hidden={!isFriendsPanelOpen}
+          aria-hidden={!isFriendsOpen}
           className={`absolute inset-0 z-10 flex flex-col bg-[#181818] transition-all duration-300 ease-out ${
-            isFriendsPanelOpen
+            isFriendsOpen
               ? "translate-y-0 opacity-100 pointer-events-auto"
               : "translate-y-full opacity-0 pointer-events-none"
           }`}
         >
-          <div className="flex items-center justify-between px-4 py-2.5 text-[11px] uppercase tracking-wider text-[#8A8A8A] bg-[#151515] border-b border-[#2A2A2A] shrink-0">
-            <span className="flex items-center gap-2">
-              <Users size={13} strokeWidth={1.75} />
-              <span>Друзья</span>
-            </span>
-            <span className="tabular-nums">{friends.length}</span>
-          </div>
-
           <div className="flex-1 overflow-y-auto">
             {friends.length === 0 ? (
               <div className="px-4 py-6 text-xs text-[#666666] text-center">
@@ -259,30 +220,34 @@ function SidebarContent({
         </div>
       </div>
 
-      {/* Нижняя часть меню: ДРУЗЬЯ (с ChevronUp / ChevronDown), Синхронизация + Звук, Обновить список, Выйти */}
+      {/* Нижняя техническая панель: ДРУЗЬЯ, Синхронизация + Звук, Обновить список, Удалённое, Выйти */}
       <div className="flex flex-col border-t border-[#2A2A2A] shrink-0">
+        {/* Увеличенная кнопка «ДРУЗЬЯ» с плавным вращением ChevronDown */}
         <button
           type="button"
-          onClick={() => setIsFriendsPanelOpen((prev) => !prev)}
-          className={`flex items-center justify-between gap-2 px-4 py-3 text-xs font-semibold uppercase tracking-wider border-b border-[#2A2A2A] transition-colors ${
-            isFriendsPanelOpen || isFriendSectionActive
+          onClick={() => setIsFriendsOpen((prev) => !prev)}
+          className={`flex items-center justify-between gap-2 px-4 py-3.5 text-sm font-semibold uppercase tracking-wider border-b border-[#2A2A2A] transition-colors ${
+            isFriendsOpen || isFriendSectionActive
               ? "bg-[#121212] text-[#FFCC00]"
               : "bg-[#181818] text-[#F5F5F5] hover:bg-[#202020]"
           }`}
         >
           <span className="flex items-center gap-2.5 min-w-0">
-            <Users size={15} strokeWidth={1.75} className="shrink-0" />
+            <Users size={18} strokeWidth={1.75} className="shrink-0" />
             <span className="truncate">ДРУЗЬЯ</span>
           </span>
-          <span className="flex items-center gap-1.5 shrink-0">
+          <span className="flex items-center gap-2 shrink-0">
             <span className="text-xs font-medium tabular-nums text-[#8A8A8A]">
               {friends.length}
             </span>
-            {isFriendsPanelOpen ? (
-              <ChevronUp size={15} className="text-[#FFCC00]" />
-            ) : (
-              <ChevronDown size={15} className="text-[#8A8A8A]" />
-            )}
+            <ChevronDown
+              size={18}
+              className={`transition-transform duration-300 ${
+                isFriendsOpen
+                  ? "rotate-180 text-[#FFCC00]"
+                  : "text-[#8A8A8A]"
+              }`}
+            />
           </span>
         </button>
 
@@ -296,7 +261,7 @@ function SidebarContent({
                 ? "Синхронизация между устройствами: Вкл"
                 : "Синхронизация между устройствами: Выкл"
             }
-            className={`flex-1 min-w-0 flex items-center justify-between gap-2 px-4 py-3 text-xs transition-colors ${
+            className={`flex-1 min-w-0 flex items-center justify-between gap-2 px-4 py-2.5 text-xs transition-colors ${
               isSyncMenuOpen
                 ? "bg-[#121212] text-[#FFFFFF]"
                 : "bg-[#181818] text-[#8A8A8A] hover:text-[#F5F5F5] hover:bg-[#202020]"
@@ -389,20 +354,6 @@ function SidebarContent({
           </div>
         )}
 
-        {/* Кнопка жёсткого обновления PWA и списка треков */}
-        <button
-          type="button"
-          onClick={() => {
-            if (isMobileDrawer && onCloseDrawer) onCloseDrawer();
-            if (onRefresh) onRefresh();
-          }}
-          disabled={isLoading}
-          className="flex items-center gap-2.5 px-4 py-3 text-xs text-[#8A8A8A] hover:text-[#F5F5F5] hover:bg-[#202020] border-b border-[#2A2A2A] transition-colors"
-        >
-          <RefreshCw size={14} className={isLoading ? "animate-spin" : ""} />
-          <span>Обновить список</span>
-        </button>
-
         {/* Показывается ТОЛЬКО при 401/403 приватного файла после всех резервных ссылок */}
         {needsDriveReauth && onReauthDrive && (
           <button
@@ -412,7 +363,7 @@ function SidebarContent({
               onReauthDrive();
             }}
             disabled={isReauthingDrive}
-            className="flex items-center gap-2.5 px-4 py-3 text-xs text-[#000000] bg-[#FFCC00] hover:bg-[#FFD633] font-medium border-b border-[#2A2A2A] transition-colors"
+            className="flex items-center gap-2.5 px-4 py-2.5 text-xs text-[#000000] bg-[#FFCC00] hover:bg-[#FFD633] font-medium border-b border-[#2A2A2A] transition-colors"
           >
             <LogIn size={14} className="shrink-0" />
             <span>
@@ -420,6 +371,41 @@ function SidebarContent({
             </span>
           </button>
         )}
+
+        {/* Кнопка жёсткого обновления PWA и списка треков */}
+        <button
+          type="button"
+          onClick={() => {
+            if (isMobileDrawer && onCloseDrawer) onCloseDrawer();
+            if (onRefresh) onRefresh();
+          }}
+          disabled={isLoading}
+          className="flex items-center gap-2.5 px-4 py-2.5 text-xs text-[#8A8A8A] hover:text-[#F5F5F5] hover:bg-[#202020] border-b border-[#2A2A2A] transition-colors"
+        >
+          <RefreshCw size={14} className={isLoading ? "animate-spin" : ""} />
+          <span>Обновить список</span>
+        </button>
+
+        {/* Строчная кнопка «Удалённое» без счётчика прямо над «Выйти» */}
+        <button
+          type="button"
+          onClick={() => {
+            setIsFriendsOpen(false);
+            handleSelect({ type: "deleted" });
+          }}
+          className={`flex items-center gap-2.5 px-4 py-2.5 text-xs border-b border-[#2A2A2A] transition-colors ${
+            isDeletedActive
+              ? "bg-[#121212] text-[#FFCC00] font-medium"
+              : "bg-[#181818] text-[#8A8A8A] hover:text-[#F5F5F5] hover:bg-[#202020]"
+          }`}
+        >
+          <Trash2
+            size={14}
+            strokeWidth={1.75}
+            className={isDeletedActive ? "text-[#FFCC00] shrink-0" : "shrink-0"}
+          />
+          <span>Удалённое</span>
+        </button>
 
         {/* Крупная кнопка выхода */}
         <button
