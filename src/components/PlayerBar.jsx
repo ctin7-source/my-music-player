@@ -84,6 +84,7 @@ function formatTime(sec) {
 
 export default function PlayerBar({
   audioRef,
+  getActiveAudio,
   track,
   isOwnerTrack = true,
   isPlaying,
@@ -117,6 +118,7 @@ export default function PlayerBar({
   const isDraggingRef = useRef(false);
   const lastDragTimeRef = useRef(null);
   const commitGuardUntilRef = useRef(0);
+  const resolveAudio = useCallback(() => (typeof getActiveAudio === 'function' ? getActiveAudio() : null) || audioRef?.current || null, [getActiveAudio, audioRef]);
 
   // Загрузка мини-обложки активного трека из кэша или Google Диска
   useEffect(() => {
@@ -169,7 +171,7 @@ export default function PlayerBar({
       !isDraggingRef.current &&
       performance.now() >= commitGuardUntilRef.current
     ) {
-      const audio = audioRef?.current;
+      const audio = resolveAudio();
       const liveTime =
         audio && Number.isFinite(audio.currentTime) && track
           ? audio.currentTime
@@ -182,26 +184,23 @@ export default function PlayerBar({
   useEffect(() => {
     if (!isPlaying) return;
     let rafId = 0;
-    const clock = makeSmoothClock();
     const tick = (now) => {
-      const audio = audioRef?.current;
+      const audio = resolveAudio();
       if (audio && !isDraggingRef.current && now >= commitGuardUntilRef.current && !audio.seeking) {
         const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : duration;
-        paintProgress(clock.sample(audio, now, dur), dur);
-      } else {
-        clock.reset();
+        paintProgress(audio.currentTime, dur);
       }
       rafId = requestAnimationFrame(tick);
     };
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [isPlaying, audioRef, duration, paintProgress]);
+  }, [isPlaying, resolveAudio, duration, paintProgress]);
 
   // Точное вычисление целевого времени трека по горизонтальной координате указателя
   const computeTimeFromClientX = useCallback(
     (clientX) => {
       const el = barTrackRef.current;
-      const audio = audioRef?.current;
+      const audio = resolveAudio();
       const dur =
         audio && Number.isFinite(audio.duration) && audio.duration > 0
           ? audio.duration
@@ -346,7 +345,7 @@ export default function PlayerBar({
               <div
                 ref={fillRef}
                 className="absolute inset-y-0 left-0 bg-[#FFCC00] rounded-full"
-                style={{ width: "0.000%", willChange: "width" }}
+                style={{ width: "0.000%", willChange: "width", transition: "none" }}
               />
 
               <div
@@ -363,6 +362,7 @@ export default function PlayerBar({
                 style={{
                   left: "calc(0.000% - 6px)",
                   willChange: "left, transform",
+                  transition: "transform 100ms ease",
                 }}
               />
             </div>

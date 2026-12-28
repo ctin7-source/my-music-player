@@ -547,8 +547,8 @@ export function useAudioEngine({
         directUrls.push(track.audio_url);
       }
 
-      // На ПК при наличии токена сразу берём CORS-совместимый поток Drive API v3 для Web Audio API (EQ + Compressor)
-      if (!mobile && track.drive_audio_id && accessTokenRef.current) {
+      // Файлы бота/друзей недоступны токену drive.file (дают 404 в консоль), поэтому сразу играем прямую ссылку
+      if (false && !mobile && track.drive_audio_id && accessTokenRef.current) {
         try {
           const { blob } = await fetchAuthorizedDriveAudioBlob(
             track.drive_audio_id,

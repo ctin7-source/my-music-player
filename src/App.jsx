@@ -920,14 +920,15 @@ export default function App() {
           artist: track.artist || "Неизвестный исполнитель",
           drive_audio_id: track.drive_audio_id || null,
           drive_cover_id: track.drive_cover_id || null,
-          audio_url: track.audio_url || null,
           youtube_id: track.youtube_id || null,
           yandex_track_id: track.yandex_track_id || null,
-          duration: track.duration || null,
           lyrics: track.lyrics || null,
           source: "youtube",
-          is_liked: false,
         };
+        if ("is_liked" in track) insertPayload.is_liked = false;
+        if ("duration" in track && track.duration !== undefined) {
+          insertPayload.duration = track.duration;
+        }
         const { data, error } = await supabase
           .from("tracks")
           .insert(insertPayload)
@@ -1367,6 +1368,7 @@ export default function App() {
 
         <PlayerBar
           audioRef={audio.activeAudioProxyRef}
+          getActiveAudio={audio.getActiveAudio}
           track={audio.currentTrack}
           isOwnerTrack={isCurrentTrackOwned}
           isPlaying={audio.isPlaying}
@@ -1405,6 +1407,7 @@ export default function App() {
       {isLyricsOpen && audio.currentTrack && (
         <LyricsView
           audioRef={audio.activeAudioProxyRef}
+          getActiveAudio={audio.getActiveAudio}
           isPlaying={audio.isPlaying}
           track={audio.currentTrack}
           isOwnerTrack={isCurrentTrackOwned}

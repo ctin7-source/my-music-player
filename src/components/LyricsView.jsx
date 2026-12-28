@@ -304,6 +304,7 @@ function getKaraokeLineStyle(
 
 export default function LyricsView({
   audioRef,
+  getActiveAudio,
   isPlaying = false,
   track,
   isOwnerTrack = true,
@@ -355,6 +356,7 @@ export default function LyricsView({
   const isDraggingDeskBarRef = useRef(false);
   const lastDeskDragTimeRef = useRef(null);
   const deskCommitGuardUntilRef = useRef(0);
+  const resolveAudio = useCallback(() => (typeof getActiveAudio === 'function' ? getActiveAudio() : null) || audioRef?.current || null, [getActiveAudio, audioRef]);
 
   // Мгновенно подхватываем текст после сохранения в модалке PlayerBars
   useEffect(() => {
@@ -409,7 +411,7 @@ export default function LyricsView({
       !isDraggingDeskBarRef.current &&
       performance.now() >= deskCommitGuardUntilRef.current
     ) {
-      const audio = audioRef?.current;
+      const audio = resolveAudio();
       const liveTime =
         audio && Number.isFinite(audio.currentTime) && track
           ? audio.currentTime
@@ -421,24 +423,21 @@ export default function LyricsView({
   useEffect(() => {
     if (!isPlaying) return;
     let rafId = 0;
-    const clock = makeSmoothClock();
     const tick = (now) => {
-      const audio = audioRef?.current;
+      const audio = resolveAudio();
       if (audio && !isDraggingDeskBarRef.current && now >= deskCommitGuardUntilRef.current && !audio.seeking) {
         const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : duration;
-        paintDeskProgress(clock.sample(audio, now, dur), dur);
-      } else {
-        clock.reset();
+        paintDeskProgress(audio.currentTime, dur);
       }
       rafId = requestAnimationFrame(tick);
     };
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [isPlaying, audioRef, duration, paintDeskProgress]);
+  }, [isPlaying, resolveAudio, duration, paintDeskProgress]);
   const computeDeskTimeFromClientX = useCallback(
     (clientX) => {
       const el = deskBarTrackRef.current;
-      const audio = audioRef?.current;
+      const audio = resolveAudio();
       const dur =
         audio && Number.isFinite(audio.duration) && audio.duration > 0
           ? audio.duration
@@ -741,7 +740,7 @@ export default function LyricsView({
   );
 
   useEffect(() => {
-    const audio = audioRef?.current;
+    const audio = resolveAudio();
     const baseTime =
       audio && Number.isFinite(audio.currentTime)
         ? audio.currentTime
@@ -751,7 +750,7 @@ export default function LyricsView({
 
   useEffect(() => {
     if (breakState.targetIndex === null || !parsed.synced) return;
-    const audio = audioRef?.current;
+    const audio = resolveAudio();
     const baseTime =
       audio && Number.isFinite(audio.currentTime)
         ? audio.currentTime
@@ -781,7 +780,7 @@ export default function LyricsView({
     let rafId = 0;
 
     const tick = () => {
-      const audio = audioRef?.current;
+      const audio = resolveAudio();
       if (audio && Number.isFinite(audio.currentTime)) {
         syncTimeDerivedState(audio.currentTime + offsetSecRef.current);
       }
@@ -1126,7 +1125,7 @@ export default function LyricsView({
                   <div
                     ref={deskFillRef}
                     className="absolute inset-y-0 left-0 bg-[#FFCC00] rounded-full"
-                    style={{ width: "0.000%", willChange: "width" }}
+                    style={{ width: "0.000%", willChange: "width", transition: "none" }}
                   />
                   <div
                     ref={deskThumbRef}

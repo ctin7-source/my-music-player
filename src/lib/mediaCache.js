@@ -368,7 +368,7 @@ function rememberCoverMemoryUrl(fileId, url) {
     coverMemoryUrls.delete(fileId);
     if (prev && prev !== url && prev.startsWith("blob:")) {
       try {
-        setTimeout(() => { try { URL.revokeObjectURL(prev); } catch {} }, 10000);
+        setTimeout(() => { try { setTimeout(() => { try { URL.revokeObjectURL(prev); } catch {} }, 10000); } catch {} }, 10000);
       } catch {
         // Игнорируем ошибку освобождения старого Blob URL
       }
@@ -382,7 +382,7 @@ function rememberCoverMemoryUrl(fileId, url) {
     coverMemoryUrls.delete(oldestKey);
     if (oldestUrl && oldestUrl.startsWith("blob:")) {
       try {
-        setTimeout(() => { try { URL.revokeObjectURL(oldestUrl); } catch {} }, 10000);
+        setTimeout(() => { try { setTimeout(() => { try { URL.revokeObjectURL(oldestUrl); } catch {} }, 10000); } catch {} }, 10000);
       } catch {
         // Игнорируем
       }
