@@ -153,6 +153,19 @@ function writeJsonToStorage(key, value) {
   }
 }
 
+
+// Автоматическая установка иконки вкладки (убирает ошибку /favicon.ico 404 на GitHub Pages)
+if (typeof document !== "undefined") {
+  let link = document.querySelector("link[rel~='icon']");
+  if (!link) {
+    link = document.createElement("link");
+    link.rel = "icon";
+    document.head.appendChild(link);
+  }
+  link.type = "image/png";
+  link.href = `${import.meta.env.BASE_URL || "./"}icon-512.png`;
+}
+
 export default function App() {
   const initialSession = useMemo(() => {
     const s = getSavedSession();
