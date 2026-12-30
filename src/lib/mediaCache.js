@@ -8,7 +8,7 @@ import {
 const IDB_NAME = "music-player-offline-db";
 const IDB_VERSION = 1;
 const AUDIO_STORE = "audio_files";
-const COVER_CACHE = "music-player-covers-v2";
+const COVER_CACHE = "music-player-covers-v3";
 
 const DRIVE_UC_HOST = ["drive", "usercontent", "google", "com"].join(".");
 const DRIVE_MAIN_HOST = ["drive", "google", "com"].join(".");
