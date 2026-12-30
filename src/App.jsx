@@ -171,7 +171,8 @@ export default function App() {
     return isValidEmail(normalized) ? normalized : "";
   }, [currentUserEmail]);
 
-  const ownerEmail = useMemo(() => resolveOwnerEmail(), [resolveOwnerEmail]);
+  const [isGuest, setIsGuest] = useState(() => typeof localStorage !== "undefined" && localStorage.getItem("guest_mode") === "1");
+  const ownerEmail = useMemo(() => (isGuest ? "" : resolveOwnerEmail()), [isGuest, resolveOwnerEmail]);
 
   const tracks = useMemo(
     () => rawTracks.map((t) => ({ ...t, is_liked: likedIds.has(t.id) })),
@@ -179,22 +180,25 @@ export default function App() {
   );
 
   const currentUserName = useMemo(() => {
+    if (isGuest) return "Гость (только чтение)";
     const me = allowedUsers.find((u) => normalizeEmail(u.email) === ownerEmail);
     return me ? getUserDisplayName(me) : savedUserName;
-  }, [allowedUsers, ownerEmail, savedUserName]);
+  }, [isGuest, allowedUsers, ownerEmail, savedUserName]);
 
   const myTracks = useMemo(() => {
+    if (isGuest) return tracks.filter((t) => { const s = normalizeSource(t.source); return !s || s === "youtube"; });
     if (!ownerEmail) return [];
     return tracks.filter((t) => {
       if (normalizeEmail(t.owner_email) !== ownerEmail) return false;
       const src = normalizeSource(t.source);
       return !src || src === "youtube";
     });
-  }, [tracks, ownerEmail]);
+  }, [tracks, ownerEmail, isGuest]);
 
   const likedTracks = useMemo(() => tracks.filter((t) => t.is_liked), [tracks]);
 
   const yandexWaveTracks = useMemo(() => {
+    if (isGuest) return tracks.filter((t) => normalizeSource(t.source) === "yandex_wave");
     if (!ownerEmail) return [];
     return tracks.filter(
       (t) => normalizeEmail(t.owner_email) === ownerEmail && normalizeSource(t.source) === "yandex_wave"
@@ -202,6 +206,7 @@ export default function App() {
   }, [tracks, ownerEmail]);
 
   const yandexLikesTracks = useMemo(() => {
+    if (isGuest) return tracks.filter((t) => normalizeSource(t.source) === "yandex_likes");
     if (!ownerEmail) return [];
     return tracks.filter(
       (t) => normalizeEmail(t.owner_email) === ownerEmail && normalizeSource(t.source) === "yandex_likes"
@@ -389,6 +394,17 @@ export default function App() {
     }
   }, []);
 
+  const loadGuestLibrary = useCallback(async () => {
+    setIsLoading(true); setStatusMessage("");
+    try {
+      const [tr, us] = await Promise.all([supabase.from("tracks").select("*").order("created_at", { ascending: false }), supabase.from("allowed_users").select("*")]);
+      if (us.data) setAllowedUsers(us.data);
+      if (!tr.error) setRawTracks(tr.data || []);
+      setLikedIds(new Set());
+      const c = await getAllCachedTrackIds(); setCachedIds(new Set(c.map(String)));
+    } finally { setIsLoading(false); }
+  }, []);
+  const handleGuestLogin = useCallback(() => { localStorage.setItem("guest_mode", "1"); setIsGuest(true); setAuthError(""); setAuthStatus("guest"); loadGuestLibrary(); }, [loadGuestLibrary]);
   const loadLibrary = useCallback(
     async (userEmail) => {
       const email = normalizeEmail(userEmail);
@@ -509,7 +525,7 @@ export default function App() {
     let active = true;
     const session = getSavedSession();
     if (!isValidEmail(session.userEmail)) {
-      setAuthStatus("unauthenticated");
+      if (localStorage.getItem("guest_mode") === "1") { setIsGuest(true); setAuthStatus("guest"); loadGuestLibrary(); } else { setAuthStatus("unauthenticated"); }
       return () => {
         active = false;
       };
@@ -540,6 +556,7 @@ export default function App() {
   }, [checkAllowedUser, loadLibrary]);
 
   const handleLogin = async () => {
+    localStorage.removeItem("guest_mode"); setIsGuest(false);
     setIsAuthenticating(true);
     setAuthError("");
     try {
@@ -598,6 +615,7 @@ export default function App() {
   }, []);
 
   const handleLogout = () => {
+    localStorage.removeItem("guest_mode"); setIsGuest(false);
     setIsMobileMenuOpen(false);
     setCloudDeleteTrack(null);
     setEditingLyricsTrack(null);
@@ -642,7 +660,8 @@ export default function App() {
   }, []);
 
   const handleRefreshWave = useCallback(async () => {
-    const email = resolveOwnerEmail();
+    if (isGuest) { setStatusMessage("Гостевой режим: изменение библиотеки недоступно"); return; }
+      const email = resolveOwnerEmail();
     if (!email || isRefreshingWave) return;
     setIsRefreshingWave(true);
     setWaveStatusText("Запрашиваем +5 свежих треков у бота...");
@@ -692,6 +711,7 @@ export default function App() {
   }, [resolveOwnerEmail, isRefreshingWave, yandexWaveTracks.length, loadLibrary]);
   const handleSaveWaveTrack = useCallback(
     async (track) => {
+      if (isGuest) { setStatusMessage("Гостевой режим: изменение библиотеки недоступно"); return; }
       if (!track || normalizeSource(track.source) !== "yandex_wave") return;
       const key = String(track.id);
       setSavingWaveIds((prev) => new Set(prev).add(key));
@@ -718,6 +738,7 @@ export default function App() {
 
   const handleAddFriendTrack = useCallback(
     async (track) => {
+      if (isGuest) { setStatusMessage("Гостевой режим: изменение библиотеки недоступно"); return; }
       const email = resolveOwnerEmail();
       if (!track || !email) return null;
       const trackKey = String(track.id);
@@ -816,6 +837,7 @@ export default function App() {
 
   const handleToggleStar = useCallback(
     async (track) => {
+      if (isGuest) { setStatusMessage("Гостевой режим: изменение библиотеки недоступно"); return; }
       const email = resolveOwnerEmail();
       if (!track || !email) return;
       const trackKey = String(track.id);
@@ -910,6 +932,7 @@ export default function App() {
 
   const handleRequestCloudDelete = useCallback(
     (track) => {
+      if (isGuest) { setStatusMessage("Гостевой режим: изменение библиотеки недоступно"); return; }
       if (!track) return;
       const key = String(track.id);
       if (downloadingIds.has(key) || cachedIds.has(key)) return;
@@ -919,7 +942,8 @@ export default function App() {
   );
 
   const handleConfirmCloudDelete = useCallback(async () => {
-    if (!cloudDeleteTrack || isDeletingFromCloud) return;
+    if (isGuest) { setStatusMessage("Гостевой режим: изменение библиотеки недоступно"); return; }
+      if (!cloudDeleteTrack || isDeletingFromCloud) return;
     const track = cloudDeleteTrack;
     const trackKey = String(track.id);
     const deleteOwner = normalizeEmail(track.owner_email) || resolveOwnerEmail();
@@ -996,6 +1020,7 @@ export default function App() {
   }, [cloudDeleteTrack, isDeletingFromCloud, resolveOwnerEmail, audio]);
   const handleRestoreIgnoredTrack = useCallback(
     async (row) => {
+      if (isGuest) { setStatusMessage("Гостевой режим: изменение библиотеки недоступно"); return; }
       if (!row?.id) return;
       const key = String(row.id);
       if (restoringIgnoredIds.has(key)) return;
@@ -1028,6 +1053,7 @@ export default function App() {
 
   const handleToggleLike = useCallback(
     async (track) => {
+      if (isGuest) { setStatusMessage("Гостевой режим: изменение библиотеки недоступно"); return; }
       const email = resolveOwnerEmail();
       const nextLiked = !likedIds.has(track.id);
       setLikedIds((prev) => {
@@ -1069,7 +1095,7 @@ export default function App() {
 
   const currentTrackKey = audio.currentTrack ? String(audio.currentTrack.id) : "";
 
-  if (authStatus !== "allowed" || !isValidEmail(ownerEmail)) {
+  if (!isGuest && (authStatus !== "allowed" || !isValidEmail(ownerEmail))) {
     return (
       <AuthScreen
         status={authStatus === "allowed" ? "unauthenticated" : authStatus}
@@ -1077,6 +1103,7 @@ export default function App() {
         error={authError}
         isAuthenticating={isAuthenticating}
         onLogin={handleLogin}
+        onGuestLogin={handleGuestLogin}
         onLogout={handleLogout}
       />
     );
@@ -1094,7 +1121,7 @@ export default function App() {
       </div>
       <VolumeBar volume={audio.volume} isMuted={audio.isMuted} onChange={audio.setVolume} onToggleMute={audio.handleToggleMute} />
       {isLyricsOpen && audio.currentTrack && (
-        <LyricsView audioRef={audio.activeAudioProxyRef} isPlaying={audio.isPlaying} track={audio.currentTrack} currentTime={audio.currentTime} duration={audio.duration} accessToken={accessToken} shuffle={audio.shuffle} repeatMode={audio.repeatMode} onTogglePlay={audio.handleTogglePlay} onPrev={audio.handlePrev} onNext={audio.handleNext} onSeek={audio.handleSeek} onSeekCommit={audio.handleSeekCommit} onToggleShuffle={() => audio.setShuffle((s) => !s)} onCycleRepeat={audio.cycleRepeat} onToggleLike={handleToggleLike} onClose={() => setIsLyricsOpen(false)} onLyricsLoaded={handleLyricsLoaded} />
+        <LyricsView audioRef={audio.activeAudioProxyRef} isPlaying={audio.isPlaying} track={audio.currentTrack} currentTime={audio.currentTime} duration={audio.duration} accessToken={accessToken} shuffle={audio.shuffle} repeatMode={audio.repeatMode} onTogglePlay={audio.handleTogglePlay} onPrev={audio.handlePrev} onNext={audio.handleNext} onSeek={audio.handleSeek} onSeekCommit={audio.handleSeekCommit} onToggleShuffle={() => audio.setShuffle((s) => !s)} onCycleRepeat={audio.cycleRepeat} onToggleLike={handleToggleLike} onClose={() => setIsLyricsOpen(false)} onLyricsLoaded={handleLyricsLoaded} isGuest={isGuest} />
       )}
       <PlayerBars cloudDeleteTrack={cloudDeleteTrack} isDeletingFromCloud={isDeletingFromCloud} onCancelCloudDelete={() => setCloudDeleteTrack(null)} onConfirmCloudDelete={handleConfirmCloudDelete} editingLyricsTrack={editingLyricsTrack} onCloseLyricsEditor={() => setEditingLyricsTrack(null)} onLyricsSaved={handleLyricsLoaded} />
     </div>

@@ -209,6 +209,7 @@ export default function LyricsView({
   audioRef, isPlaying = false, track, currentTime, duration = 0, accessToken = null,
   shuffle = false, repeatMode = "off", onTogglePlay, onPrev, onNext, onSeek, onSeekCommit,
   onToggleShuffle, onCycleRepeat, onToggleLike, onClose, onLyricsLoaded,
+  isGuest = false,
 }) {
   const [loading, setLoading] = useState(false);
   const [rawLyrics, setRawLyrics] = useState(track?.lyrics || null);
@@ -685,7 +686,7 @@ export default function LyricsView({
   };
 
   const handleSave = async () => {
-    if (!track) return;
+    if (!track || isGuest) return;
     setIsSaving(true);
     setSaveError("");
     try {
@@ -723,7 +724,7 @@ export default function LyricsView({
             onLoadedData={() => setIsVideoReady(true)}
             onCanPlay={() => setIsVideoReady(true)}
             onError={handleVideoError}
-            className={`w-full h-full object-cover scale-105 brightness-110 transition-opacity duration-500 ${isVideoReady ? "opacity-75" : "opacity-0"}`}
+            className={`w-full h-full object-cover scale-125 md:scale-105 brightness-110 transition-opacity duration-500 ${isVideoReady ? "opacity-75" : "opacity-0"}`}
           />
           <div className="absolute inset-0 bg-gradient-to-b from-black/35 via-black/15 to-black/45" />
         </div>
@@ -746,7 +747,7 @@ export default function LyricsView({
       )}
 
       <div
-        className={`relative z-20 flex flex-wrap items-center justify-between gap-2.5 px-4 md:px-6 py-3 border-b border-[#2A2A2A] bg-[#121212]/90 md:bg-transparent md:border-[#FFFFFF]/10 shrink-0 ${
+        className={`relative z-20 flex flex-wrap items-center justify-between gap-2.5 px-4 md:px-6 py-3 border-b border-[#FFFFFF]/10 bg-black/20 backdrop-blur-sm md:bg-transparent shrink-0 ${
           isEditing ? "flex" : "flex md:hidden"
         }`}
       >
@@ -771,7 +772,7 @@ export default function LyricsView({
                 <button type="button" onClick={() => handleAdjustOffset(OFFSET_STEP_SEC)} className="px-2 py-1.5 text-xs font-medium text-[#F5F5F5] hover:bg-[#242424] hover:text-[#FFFFFF] transition-colors tabular-nums">+0.5с</button>
               </div>
             )}
-            <button type="button" onClick={handleOpenEditor} className="flex items-center gap-2 px-3 py-1.5 text-xs font-medium bg-[#181818] border border-[#2A2A2A] text-[#F5F5F5] hover:bg-[#202020] hover:text-[#FFFFFF] transition-colors shrink-0">
+            <button type="button" onClick={() => !isGuest && handleOpenEditor()} style={isGuest ? { display: "none" } : undefined} className="flex items-center gap-2 px-3 py-1.5 text-xs font-medium bg-[#181818] border border-[#2A2A2A] text-[#F5F5F5] hover:bg-[#202020] hover:text-[#FFFFFF] transition-colors shrink-0">
               <Pencil size={14} strokeWidth={1.75} /><span className="hidden sm:inline">Редактировать / Добавить текст</span><span className="sm:hidden">Текст</span>
             </button>
           </div>
@@ -785,7 +786,7 @@ export default function LyricsView({
 
       {!isEditing && (
         <div className="hidden md:flex items-center gap-2.5 absolute top-5 right-6 z-30">
-          <button type="button" onClick={handleOpenEditor} title="Редактировать / Добавить текст" className="h-10 px-3.5 rounded-full flex items-center gap-2 bg-[#FFFFFF]/10 hover:bg-[#FFFFFF]/20 border border-[#FFFFFF]/10 text-xs font-medium text-[#F5F5F5] transition-colors">
+          <button type="button" onClick={() => !isGuest && handleOpenEditor()} style={isGuest ? { display: "none" } : undefined} title="Редактировать / Добавить текст" className="h-10 px-3.5 rounded-full flex items-center gap-2 bg-[#FFFFFF]/10 hover:bg-[#FFFFFF]/20 border border-[#FFFFFF]/10 text-xs font-medium text-[#F5F5F5] transition-colors">
             <Pencil size={14} strokeWidth={1.75} /><span>Текст</span>
           </button>
           <button type="button" onClick={onClose} title="Свернуть караоке" className="w-10 h-10 rounded-full flex items-center justify-center bg-[#FFFFFF]/10 hover:bg-[#FFFFFF]/20 border border-[#FFFFFF]/10 text-[#F5F5F5] hover:text-[#FFFFFF] transition-colors">
@@ -809,7 +810,7 @@ export default function LyricsView({
             <div className="w-72 lg:w-80 flex flex-col items-center gap-5">
               <div className="w-72 h-72 lg:w-80 lg:h-80 aspect-square rounded-2xl overflow-hidden relative group bg-[#181818] border border-[#FFFFFF]/10 flex items-center justify-center">
                 {coverUrl ? (
-                  <img src={coverUrl} alt={track?.title || "Обложка"} className={`w-full h-full object-cover scale-105 brightness-110 transition-opacity duration-500 ${isVideoReady ? "opacity-75" : "opacity-0"}`} />
+                  <img src={coverUrl} alt={track?.title || "Обложка"} className="w-full h-full object-cover" />
                 ) : (
                   <Music size={56} className="text-[#8A8A8A]" />
                 )}
@@ -865,7 +866,7 @@ export default function LyricsView({
               <div className="max-w-xl mx-auto px-4 sm:px-8 text-center space-y-4 pt-16 md:pt-32">
                 <div className="text-lg text-[#8A8A8A]">Текст для этого трека не найден на lrclib.net.</div>
                 <div className="flex flex-wrap items-center justify-center gap-2.5">
-                  <button type="button" onClick={handleOpenEditor} className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-medium bg-[#181818] border border-[#2A2A2A] text-[#FFFFFF] hover:bg-[#202020] transition-colors">
+                  <button type="button" onClick={() => !isGuest && handleOpenEditor()} style={isGuest ? { display: "none" } : undefined} className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-medium bg-[#181818] border border-[#2A2A2A] text-[#FFFFFF] hover:bg-[#202020] transition-colors">
                     <Pencil size={14} strokeWidth={1.75} />
                     <span>Добавить текст вручную</span>
                   </button>

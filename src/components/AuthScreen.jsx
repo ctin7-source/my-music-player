@@ -7,6 +7,7 @@ export default function AuthScreen({
   error,
   isAuthenticating,
   onLogin,
+  onGuestLogin,
   onLogout,
 }) {
   return (
@@ -54,6 +55,7 @@ export default function AuthScreen({
                 {isAuthenticating ? "Подключение..." : "Войти через Google"}
               </span>
             </button>
+            <button type="button" onClick={onGuestLogin} disabled={isAuthenticating} className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-[#0F0F0F] border border-[#2A2A2A] text-[#F5F5F5] text-sm font-medium hover:bg-[#222222] disabled:opacity-50 transition-colors"><span>Слушать как гость (без изменений)</span></button>
           </div>
         )}
 
@@ -78,6 +80,8 @@ export default function AuthScreen({
               друзей
             </p>
 
+
+            <button type="button" onClick={onGuestLogin} disabled={isAuthenticating} className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-[#0F0F0F] border border-[#2A2A2A] text-[#F5F5F5] text-sm font-medium hover:bg-[#222222] disabled:opacity-50 transition-colors"><span>Слушать как гость (без изменений)</span></button>
             <button
               type="button"
               onClick={onLogout}
