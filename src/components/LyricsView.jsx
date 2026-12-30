@@ -260,7 +260,8 @@ export default function LyricsView({
     return () => { active = false; };
   }, [track?.drive_cover_id, accessToken]);
 
-  const shouldShowVideoBg = Boolean(track?.is_starred && track?.drive_video_id);
+  const DEAD_DRIVE_VIDEO_IDS = window.__deadDriveVideoIds || (window.__deadDriveVideoIds = new Set());
+  const shouldShowVideoBg = Boolean(track?.is_starred && track?.drive_video_id && !DEAD_DRIVE_VIDEO_IDS.has(track.drive_video_id));
 
   useEffect(() => {
     const prevBlob = videoCandidatesRef.current.blobUrl;

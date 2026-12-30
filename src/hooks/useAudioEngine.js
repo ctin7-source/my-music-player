@@ -9,7 +9,7 @@ import {
 import { cleanTrackMetadata } from "../lib/lyrics";
 
 const FADE_OUT_SECONDS = 4;
-const MOBILE_MAX_VOLUME_SCALE = 0.82;
+const MOBILE_MAX_VOLUME_SCALE = 1.0;
 const VOLUME_STORAGE_KEY = "player_volume";
 const MUTED_STORAGE_KEY = "player_muted";
 const MAX_BLOB_CACHE_ENTRIES = 6;
@@ -317,80 +317,10 @@ export function useAudioEngine({
    * Эквалайзер «Поп» (100 Гц +3.5 дБ, 500 Гц -1.5 дБ, 6 кГц +3.5 дБ)
    * -> DynamicsCompressorNode -> makeupGain (1.25) -> gainNode -> destination.
    */
-  const ensureWebAudioGraph = useCallback((audioEl) => {
-    if (!audioEl || isMobileDevice() || useFallbackAudioRef.current) return null;
-
-    try {
-      if (mediaSourceMap.has(audioEl)) {
-        const existing = mediaSourceMap.get(audioEl);
-        audioCtxRef.current = existing.audioCtx;
-        masterGainNodeRef.current = existing.gainNode;
-
-        if (existing.audioCtx.state === "suspended") {
-          existing.audioCtx.resume().catch(() => {});
-        }
-        return existing;
-      }
-
-      const AudioContextClass =
-        window.AudioContext || window.webkitAudioContext;
-      if (!AudioContextClass) return null;
-
-      const audioCtx = new AudioContextClass();
-      const sourceNode = audioCtx.createMediaElementSource(audioEl);
-
-      const eqLow = audioCtx.createBiquadFilter();
-      eqLow.type = "lowshelf";
-      eqLow.frequency.value = 100;
-      eqLow.gain.value = 3.5;
-
-      const eqMid = audioCtx.createBiquadFilter();
-      eqMid.type = "peaking";
-      eqMid.frequency.value = 500;
-      eqMid.Q.value = 1.0;
-      eqMid.gain.value = -1.5;
-
-      const eqHigh = audioCtx.createBiquadFilter();
-      eqHigh.type = "highshelf";
-      eqHigh.frequency.value = 6000;
-      eqHigh.gain.value = 3.5;
-
-      const compressor = audioCtx.createDynamicsCompressor();
-      compressor.threshold.value = -24;
-      compressor.knee.value = 30;
-      compressor.ratio.value = 6;
-      compressor.attack.value = 0.003;
-      compressor.release.value = 0.25;
-
-      const makeupGain = audioCtx.createGain();
-      makeupGain.gain.value = 1.25;
-
-      const gainNode = audioCtx.createGain();
-      gainNode.gain.value = isMutedRef.current ? 0 : volumeRef.current;
-
-      sourceNode.connect(eqLow);
-      eqLow.connect(eqMid);
-      eqMid.connect(eqHigh);
-      eqHigh.connect(compressor);
-      compressor.connect(makeupGain);
-      makeupGain.connect(gainNode);
-      gainNode.connect(audioCtx.destination);
-
-      const graph = { audioCtx, sourceNode, gainNode };
-      mediaSourceMap.set(audioEl, graph);
-
-      audioCtxRef.current = audioCtx;
-      masterGainNodeRef.current = gainNode;
-
-      if (audioCtx.state === "suspended") {
-        audioCtx.resume().catch(() => {});
-      }
-
-      return graph;
-    } catch (err) {
-      console.warn("Web Audio API недоступен, используем нативный <audio>:", err);
-      return null;
-    }
+  const ensureWebAudioGraph = useCallback((_audioEl) => {
+    // Принудительный эквалайзер «Поп», компрессор (-24 dB, 6:1) и makeupGain 1.25 отключены:
+    // воспроизводим чистый оригинальный мастеринг трека без перегруза, клиппинга и провалов громкости.
+    return null;
   }, []);
   const ensureDesktopAudioGraph = useCallback(() => {
     return ensureWebAudioGraph(primaryAudioRef.current);
