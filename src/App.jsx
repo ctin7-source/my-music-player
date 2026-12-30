@@ -147,6 +147,7 @@ export default function App() {
   const [cachedIds, setCachedIds] = useState(() => new Set());
   const [downloadingIds, setDownloadingIds] = useState(() => new Set());
   const [togglingStarIds, setTogglingStarIds] = useState(() => new Set());
+  const [copyingFriendIds, setCopyingFriendIds] = useState(() => new Set());
   const [cloudDeleteTrack, setCloudDeleteTrack] = useState(null);
   const [isDeletingFromCloud, setIsDeletingFromCloud] = useState(false);
   const [editingLyricsTrack, setEditingLyricsTrack] = useState(null);
@@ -689,6 +690,152 @@ export default function App() {
       setStatusMessage("Не удалось обновить Волну: " + (err?.message || String(err)));
     }
   }, [resolveOwnerEmail, isRefreshingWave, yandexWaveTracks.length, loadLibrary]);
+  const handleSaveWaveTrack = useCallback(
+    async (track) => {
+      if (!track || normalizeSource(track.source) !== "yandex_wave") return;
+      const key = String(track.id);
+      setSavingWaveIds((prev) => new Set(prev).add(key));
+      try {
+        const { error } = await supabase.from("tracks").update({ source: "yandex_likes" }).eq("id", track.id);
+        if (error) throw new Error(error.message);
+        setRawTracks((prev) => {
+          const updated = prev.map((t) => (String(t.id) === key ? { ...t, source: "yandex_likes" } : t));
+          writeJsonToStorage(OFFLINE_TRACKS_KEY, updated);
+          return updated;
+        });
+      } catch (err) {
+        setStatusMessage("Не удалось сохранить трек из Волны: " + (err?.message || String(err)));
+      } finally {
+        setSavingWaveIds((prev) => {
+          const next = new Set(prev);
+          next.delete(key);
+          return next;
+        });
+      }
+    },
+    []
+  );
+
+  const handleAddFriendTrack = useCallback(
+    async (track) => {
+      const email = resolveOwnerEmail();
+      if (!track || !email) return null;
+      const trackKey = String(track.id);
+      if (copyingFriendIds.has(trackKey)) return null;
+      const copies = rawTracks.filter((t) => {
+        if (normalizeEmail(t.owner_email) !== email) return false;
+        if (track.drive_audio_id && t.drive_audio_id === track.drive_audio_id) return true;
+        if (track.youtube_id && t.youtube_id === track.youtube_id) return true;
+        if (track.yandex_track_id && String(t.yandex_track_id) === String(track.yandex_track_id)) return true;
+        return false;
+      });
+      setCopyingFriendIds((prev) => new Set(prev).add(trackKey));
+      try {
+        if (copies.length > 0) {
+          const ids = copies.map((c) => c.id);
+          const idSet = new Set(ids.map(String));
+          const { error } = await supabase.from("tracks").delete().in("id", ids);
+          if (error) throw new Error(error.message);
+          if (audio.currentTrackId && idSet.has(String(audio.currentTrackId))) {
+            audio.resetAudioState();
+            setIsLyricsOpen(false);
+          }
+          setRawTracks((prev) => {
+            const updated = prev.filter((t) => !idSet.has(String(t.id)));
+            writeJsonToStorage(OFFLINE_TRACKS_KEY, updated);
+            return updated;
+          });
+          for (const cid of ids) {
+            await removeCachedAudio(String(cid)).catch(() => {});
+            audio.evictTrackFromBlobCache(String(cid));
+          }
+          return null;
+        }
+        const payload = {
+          owner_email: email,
+          title: track.title || "Без названия",
+          artist: track.artist || "Неизвестный исполнитель",
+          drive_audio_id: track.drive_audio_id || null,
+          drive_cover_id: track.drive_cover_id || null,
+          drive_video_id: track.drive_video_id || null,
+          youtube_id: track.youtube_id || null,
+          yandex_track_id: track.yandex_track_id || null,
+          lyrics: track.lyrics || null,
+          source: "youtube",
+          is_liked: false,
+          is_starred: false,
+        };
+        if (track.duration != null) payload.duration = track.duration;
+        const { data, error } = await supabase.from("tracks").insert(payload).select().single();
+        if (error) throw new Error(error.message);
+        if (data) {
+          setRawTracks((prev) => {
+            const updated = [data, ...prev];
+            writeJsonToStorage(OFFLINE_TRACKS_KEY, updated);
+            return updated;
+          });
+        }
+        return data || null;
+      } catch (err) {
+        setStatusMessage("Ошибка копирования: " + (err?.message || String(err)));
+        return null;
+      } finally {
+        setCopyingFriendIds((prev) => {
+          const next = new Set(prev);
+          next.delete(trackKey);
+          return next;
+        });
+      }
+    },
+    [resolveOwnerEmail, copyingFriendIds, rawTracks, audio]
+  );
+
+  const handleCopyFriendTrack = handleAddFriendTrack;
+
+  const handleToggleStar = useCallback(
+    async (track) => {
+      const email = resolveOwnerEmail();
+      if (!track || !email) return;
+      const trackKey = String(track.id);
+      if (togglingStarIds.has(trackKey)) return;
+      const nextStarred = !Boolean(track.is_starred);
+      setTogglingStarIds((prev) => new Set(prev).add(trackKey));
+      try {
+        const { error } = await supabase.from("tracks").update({ is_starred: nextStarred }).eq("id", track.id);
+        if (error) throw new Error(error.message);
+        if (nextStarred && !track.drive_video_id) {
+          await supabase.from("video_download_queue").upsert(
+            {
+              track_id: track.id,
+              owner_email: email,
+              youtube_id: track.youtube_id || null,
+              title: track.title || "",
+              artist: track.artist || "",
+              status: "pending",
+            },
+            { onConflict: "track_id" }
+          );
+        } else if (!nextStarred) {
+          await supabase.from("video_download_queue").delete().eq("track_id", track.id);
+        }
+        setRawTracks((prev) => {
+          const updated = prev.map((t) => (String(t.id) === trackKey ? { ...t, is_starred: nextStarred } : t));
+          writeJsonToStorage(OFFLINE_TRACKS_KEY, updated);
+          return updated;
+        });
+      } catch (err) {
+        setStatusMessage("Не удалось обновить звезду: " + (err?.message || String(err)));
+      } finally {
+        setTogglingStarIds((prev) => {
+          const next = new Set(prev);
+          next.delete(trackKey);
+          return next;
+        });
+      }
+    },
+    [resolveOwnerEmail, togglingStarIds]
+  );
+
   const handleToggleDownload = useCallback(
     async (track) => {
       if (!track) return;
