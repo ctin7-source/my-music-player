@@ -147,7 +147,6 @@ export default function App() {
   const [cachedIds, setCachedIds] = useState(() => new Set());
   const [downloadingIds, setDownloadingIds] = useState(() => new Set());
   const [togglingStarIds, setTogglingStarIds] = useState(() => new Set());
-  const [copyingFriendIds, setCopyingFriendIds] = useState(() => new Set());
   const [cloudDeleteTrack, setCloudDeleteTrack] = useState(null);
   const [isDeletingFromCloud, setIsDeletingFromCloud] = useState(false);
   const [editingLyricsTrack, setEditingLyricsTrack] = useState(null);
@@ -690,174 +689,6 @@ export default function App() {
       setStatusMessage("Не удалось обновить Волну: " + (err?.message || String(err)));
     }
   }, [resolveOwnerEmail, isRefreshingWave, yandexWaveTracks.length, loadLibrary]);
-  const handleSaveWaveTrack = useCallback(
-    async (track) => {
-      if (!track || normalizeSource(track.source) !== "yandex_wave") return;
-      const key = String(track.id);
-      setSavingWaveIds((prev) => new Set(prev).add(key));
-      try {
-        const { error } = await supabase.from("tracks").update({ source: "yandex_likes" }).eq("id", track.id);
-        if (error) throw new Error(error.message);
-        setRawTracks((prev) => {
-          const updated = prev.map((t) => (String(t.id) === key ? { ...t, source: "yandex_likes" } : t));
-          writeJsonToStorage(OFFLINE_TRACKS_KEY, updated);
-          return updated;
-        });
-      } catch (err) {
-        setStatusMessage("Не удалось сохранить трек из Волны: " + (err?.message || String(err)));
-      } finally {
-        setSavingWaveIds((prev) => {
-          const next = new Set(prev);
-          next.delete(key);
-          return next;
-        });
-      }
-    },
-    []
-  );
-
-  const handleAddFriendTrack = useCallback(
-    async (track) => {
-      const email = resolveOwnerEmail();
-      if (!track || !email) return null;
-      const trackKey = String(track.id);
-      if (copyingFriendIds.has(trackKey)) return null;
-      const copies = rawTracks.filter((t) => {
-        if (normalizeEmail(t.owner_email) !== email) return false;
-        if (track.drive_audio_id && t.drive_audio_id === track.drive_audio_id) return true;
-        if (track.youtube_id && t.youtube_id === track.youtube_id) return true;
-        if (track.yandex_track_id && String(t.yandex_track_id) === String(track.yandex_track_id)) return true;
-        return false;
-      });
-      setCopyingFriendIds((prev) => new Set(prev).add(trackKey));
-      try {
-        if (copies.length > 0) {
-          const ids = copies.map((c) => c.id);
-          const idSet = new Set(ids.map(String));
-          const { error } = await supabase.from("tracks").delete().in("id", ids);
-          if (error) throw new Error(error.message);
-          if (audio.currentTrackId && idSet.has(String(audio.currentTrackId))) {
-            audio.resetAudioState();
-            setIsLyricsOpen(false);
-          }
-          setRawTracks((prev) => {
-            const updated = prev.filter((t) => !idSet.has(String(t.id)));
-            writeJsonToStorage(OFFLINE_TRACKS_KEY, updated);
-            return updated;
-          });
-          for (const cid of ids) {
-            await removeCachedAudio(String(cid)).catch(() => {});
-            audio.evictTrackFromBlobCache(String(cid));
-          }
-          setStatusMessage("Трек удалён из Моих треков");
-          return null;
-        }
-        const basePayload = {
-          owner_email: email,
-          title: track.title || "Без названия",
-          artist: track.artist || "Неизвестный исполнитель",
-          drive_audio_id: track.drive_audio_id || null,
-          drive_cover_id: track.drive_cover_id || null,
-          youtube_id: track.youtube_id || null,
-          yandex_track_id: track.yandex_track_id || null,
-          lyrics: track.lyrics || null,
-          source: "youtube",
-          is_liked: false,
-        };
-        if (track.duration != null) basePayload.duration = track.duration;
-        let { data, error } = await supabase
-          .from("tracks")
-          .insert({ ...basePayload, drive_video_id: track.drive_video_id || null, is_starred: false })
-          .select()
-          .single();
-        if (error) {
-          const retry = await supabase.from("tracks").insert(basePayload).select().single();
-          data = retry.data;
-          error = retry.error;
-        }
-        if (error) throw new Error(error.message);
-        setStatusMessage("Трек добавлен в Мои треки");
-        if (data) {
-          setRawTracks((prev) => {
-            const updated = [data, ...prev];
-            writeJsonToStorage(OFFLINE_TRACKS_KEY, updated);
-            return updated;
-          });
-        }
-        return data || null;
-      } catch (err) {
-        setStatusMessage("Ошибка копирования: " + (err?.message || String(err)));
-        return null;
-      } finally {
-        setCopyingFriendIds((prev) => {
-          const next = new Set(prev);
-          next.delete(trackKey);
-          return next;
-        });
-      }
-    },
-    [resolveOwnerEmail, copyingFriendIds, rawTracks, audio]
-  );
-
-  const handleCopyFriendTrack = handleAddFriendTrack;
-
-  const addedFriendTrackKeys = useMemo(() => {
-    const email = resolveOwnerEmail();
-    const keys = new Set();
-    if (!email) return keys;
-    for (const t of rawTracks) {
-      if (normalizeEmail(t.owner_email) !== email) continue;
-      if (t.drive_audio_id) keys.add("d:" + t.drive_audio_id);
-      if (t.youtube_id) keys.add("y:" + t.youtube_id);
-      if (t.yandex_track_id) keys.add("ym:" + String(t.yandex_track_id));
-    }
-    return keys;
-  }, [rawTracks, resolveOwnerEmail]);
-
-  const handleToggleStar = useCallback(
-    async (track) => {
-      const email = resolveOwnerEmail();
-      if (!track || !email) return;
-      const trackKey = String(track.id);
-      if (togglingStarIds.has(trackKey)) return;
-      const nextStarred = !Boolean(track.is_starred);
-      setTogglingStarIds((prev) => new Set(prev).add(trackKey));
-      try {
-        const { error } = await supabase.from("tracks").update({ is_starred: nextStarred }).eq("id", track.id);
-        if (error) throw new Error(error.message);
-        if (nextStarred && !track.drive_video_id) {
-          await supabase.from("video_download_queue").upsert(
-            {
-              track_id: track.id,
-              owner_email: email,
-              youtube_id: track.youtube_id || null,
-              title: track.title || "",
-              artist: track.artist || "",
-              status: "pending",
-            },
-            { onConflict: "track_id" }
-          );
-        } else if (!nextStarred) {
-          await supabase.from("video_download_queue").delete().eq("track_id", track.id);
-        }
-        setRawTracks((prev) => {
-          const updated = prev.map((t) => (String(t.id) === trackKey ? { ...t, is_starred: nextStarred } : t));
-          writeJsonToStorage(OFFLINE_TRACKS_KEY, updated);
-          return updated;
-        });
-      } catch (err) {
-        setStatusMessage("Не удалось обновить звезду: " + (err?.message || String(err)));
-      } finally {
-        setTogglingStarIds((prev) => {
-          const next = new Set(prev);
-          next.delete(trackKey);
-          return next;
-        });
-      }
-    },
-    [resolveOwnerEmail, togglingStarIds]
-  );
-
   const handleToggleDownload = useCallback(
     async (track) => {
       if (!track) return;
@@ -1091,7 +922,7 @@ export default function App() {
       <MobileHeader activeView={activeView} onSelectView={handleSelectView} myCount={myTracks.length} likedCount={likedTracks.length} yandexWaveCount={yandexWaveTracks.length} yandexLikesCount={yandexLikesTracks.length} deletedCount={ignoredTracks.length} syncEnabled={sync.syncEnabled} isSyncingNow={sync.isSyncingNow} onToggleSyncEnabled={sync.handleToggleSyncEnabled} onSyncNow={sync.handleSyncNow} isMuted={audio.isMuted} onToggleMute={audio.handleToggleMute} onOpenMenu={() => setIsMobileMenuOpen(true)} />
       <Sidebar activeView={activeView} onSelectView={handleSelectView} myCount={myTracks.length} yandexWaveCount={yandexWaveTracks.length} yandexLikesCount={yandexLikesTracks.length} deletedCount={ignoredTracks.length} friends={friends} currentUserName={currentUserName} needsDriveReauth={needsDriveReauth} isReauthingDrive={isReauthingDrive} onReauthDrive={handleReauthDrive} onRefresh={handleHardRefresh} onLogout={handleLogout} isLoading={isLoading} syncEnabled={sync.syncEnabled} isSyncingNow={sync.isSyncingNow} onToggleSyncEnabled={sync.handleToggleSyncEnabled} onSyncNow={sync.handleSyncNow} volume={audio.isMuted ? 0 : audio.volume} isMuted={audio.isMuted} onToggleMute={audio.handleToggleMute} isMobileOpen={isMobileMenuOpen} onCloseMobile={() => setIsMobileMenuOpen(false)} />
       <div className="flex-1 flex flex-col min-w-0 min-h-0 md:h-full overflow-hidden">
-        <TrackList tracks={visibleTracks} currentTrack={audio.currentTrack} isPlaying={audio.isPlaying} cachedIds={cachedIds} downloadingIds={downloadingIds} savingWaveIds={savingWaveIds} togglingStarIds={togglingStarIds} copyingFriendIds={copyingFriendIds} addedFriendTrackKeys={addedFriendTrackKeys} accessToken={accessToken} sectionTitle={sectionMeta.title} emptyMessage={sectionMeta.empty} activeView={activeView} onSelectView={handleSelectView} myCount={myTracks.length} likedCount={likedTracks.length} yandexWaveCount={yandexWaveTracks.length} yandexLikesCount={yandexLikesTracks.length} isYandexWaveView={activeView.type === "yandex_wave"} isRefreshingWave={isRefreshingWave} waveStatusText={waveStatusText} onRefreshWave={handleRefreshWave} onSaveWaveTrack={handleSaveWaveTrack} onAddFriendTrack={handleAddFriendTrack} onCopyFriendTrack={handleCopyFriendTrack} isDeletedView={activeView.type === "deleted"} ignoredTracks={ignoredTracks} isLoadingIgnored={isLoadingIgnored} restoringIgnoredIds={restoringIgnoredIds} onRestoreIgnoredTrack={handleRestoreIgnoredTrack} needsDriveReauth={false} isReauthingDrive={isReauthingDrive} onReauthDrive={handleReauthDrive} onSelectTrack={audio.handleSelectTrack} onToggleStar={handleToggleStar} onToggleLike={handleToggleLike} onToggleDownload={handleToggleDownload} onRequestCloudDelete={handleRequestCloudDelete} statusMessage={statusMessage} />
+        <TrackList tracks={visibleTracks} currentTrack={audio.currentTrack} isPlaying={audio.isPlaying} cachedIds={cachedIds} downloadingIds={downloadingIds} savingWaveIds={savingWaveIds} togglingStarIds={togglingStarIds} accessToken={accessToken} sectionTitle={sectionMeta.title} emptyMessage={sectionMeta.empty} activeView={activeView} onSelectView={handleSelectView} myCount={myTracks.length} likedCount={likedTracks.length} yandexWaveCount={yandexWaveTracks.length} yandexLikesCount={yandexLikesTracks.length} isYandexWaveView={activeView.type === "yandex_wave"} isRefreshingWave={isRefreshingWave} waveStatusText={waveStatusText} onRefreshWave={handleRefreshWave} onSaveWaveTrack={handleSaveWaveTrack} onAddFriendTrack={handleAddFriendTrack} onCopyFriendTrack={handleCopyFriendTrack} isDeletedView={activeView.type === "deleted"} ignoredTracks={ignoredTracks} isLoadingIgnored={isLoadingIgnored} restoringIgnoredIds={restoringIgnoredIds} onRestoreIgnoredTrack={handleRestoreIgnoredTrack} needsDriveReauth={false} isReauthingDrive={isReauthingDrive} onReauthDrive={handleReauthDrive} onSelectTrack={audio.handleSelectTrack} onToggleStar={handleToggleStar} onToggleLike={handleToggleLike} onToggleDownload={handleToggleDownload} onRequestCloudDelete={handleRequestCloudDelete} statusMessage={statusMessage} />
         <PlayerBar audioRef={audio.activeAudioProxyRef} track={audio.currentTrack} isPlaying={audio.isPlaying} currentTime={audio.currentTime} duration={audio.duration} shuffle={audio.shuffle} repeatMode={audio.repeatMode} accessToken={accessToken} isLyricsOpen={isLyricsOpen} isTrackCached={Boolean(currentTrackKey) && cachedIds.has(currentTrackKey)} isTrackDownloading={Boolean(currentTrackKey) && downloadingIds.has(currentTrackKey)} onTogglePlay={audio.handleTogglePlay} onPrev={audio.handlePrev} onNext={audio.handleNext} onSeek={audio.handleSeek} onSeekCommit={audio.handleSeekCommit} onToggleShuffle={() => audio.setShuffle((s) => !s)} onCycleRepeat={audio.cycleRepeat} onToggleLike={handleToggleLike} onToggleDownload={handleToggleDownload} onToggleLyrics={() => setIsLyricsOpen((v) => !v)} />
       </div>
       <VolumeBar volume={audio.volume} isMuted={audio.isMuted} onChange={audio.setVolume} onToggleMute={audio.handleToggleMute} />

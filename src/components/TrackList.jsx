@@ -8,7 +8,6 @@ import {
   RefreshCw,
   BookmarkPlus,
   Plus,
-  Check,
   Star,
 } from "lucide-react";
 import { getCoverObjectUrl } from "../lib/mediaCache";
@@ -36,8 +35,6 @@ function TrackRow({
   isFriendTrack,
   isSavingWave,
   isTogglingStar,
-  isCopyingFriend,
-  isFriendAdded,
   accessToken,
   onSelect,
   onToggleStar,
@@ -252,15 +249,14 @@ function TrackRow({
       {isFriendTrack && onAddFriendTrack && (
         <button
           type="button"
-          disabled={isCopyingFriend}
           onClick={(e) => {
             e.stopPropagation();
             onAddFriendTrack(track);
           }}
-          title={isFriendAdded ? "Уже в Моих треках (нажмите, чтобы убрать)" : "Добавить трек друга в Мои треки"}
-          className={`p-2 shrink-0 transition-colors ${isFriendAdded ? "text-[#FFCC00]" : "text-[#8A8A8A] hover:text-[#FFCC00]"}`}
+          title="Добавить трек друга в Мои треки"
+          className="p-2 text-[#8A8A8A] hover:text-[#FFCC00] shrink-0 transition-colors"
         >
-          {isCopyingFriend ? <Loader2 size={15} className="animate-spin text-[#FFCC00]" /> : isFriendAdded ? <Check size={16} strokeWidth={2.25} /> : <Plus size={16} strokeWidth={2} />}
+          <Plus size={16} strokeWidth={2} />
         </button>
       )}
 
@@ -317,7 +313,7 @@ function TrackRow({
 }
 
 export default function TrackList({
-  tracks = [], currentTrack, isPlaying, cachedIds = new Set(), downloadingIds = new Set(), savingWaveIds = new Set(), togglingStarIds = new Set(), copyingFriendIds = new Set(), addedFriendTrackKeys = new Set(),
+  tracks = [], currentTrack, isPlaying, cachedIds = new Set(), downloadingIds = new Set(), savingWaveIds = new Set(), togglingStarIds = new Set(),
   accessToken, sectionTitle, emptyMessage, activeView, onSelectView, myCount = 0, likedCount = 0, yandexWaveCount = 0, yandexLikesCount = 0,
   isYandexWaveView = false, isRefreshingWave = false, waveStatusText = "", onRefreshWave, onSaveWaveTrack, onAddFriendTrack,
   isDeletedView = false, ignoredTracks = [], isLoadingIgnored = false, restoringIgnoredIds = new Set(), onRestoreIgnoredTrack,
@@ -393,7 +389,7 @@ export default function TrackList({
                 key={track.id} track={track} index={idx} isActive={currentTrack?.id === track.id} isPlaying={isPlaying}
                 isCached={cachedIds.has(String(track.id))} isDownloading={downloadingIds.has(String(track.id))}
                 isYandexWaveTrack={track.source === "yandex_wave"} isFriendTrack={activeView?.type === "friend"}
-                isSavingWave={savingWaveIds.has(String(track.id))} isTogglingStar={togglingStarIds.has(String(track.id))} isCopyingFriend={copyingFriendIds.has(String(track.id))} isFriendAdded={Boolean((track.drive_audio_id && addedFriendTrackKeys.has("d:" + track.drive_audio_id)) || (track.youtube_id && addedFriendTrackKeys.has("y:" + track.youtube_id)) || (track.yandex_track_id && addedFriendTrackKeys.has("ym:" + String(track.yandex_track_id))))}
+                isSavingWave={savingWaveIds.has(String(track.id))} isTogglingStar={togglingStarIds.has(String(track.id))}
                 accessToken={accessToken} onSelect={onSelectTrack} onToggleStar={onToggleStar} onToggleLike={onToggleLike}
                 onToggleDownload={onToggleDownload} onRequestCloudDelete={onRequestCloudDelete}
                 onSaveWaveTrack={onSaveWaveTrack} onAddFriendTrack={onAddFriendTrack}
