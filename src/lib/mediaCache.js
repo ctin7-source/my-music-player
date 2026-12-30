@@ -8,7 +8,7 @@ import {
 const IDB_NAME = "music-player-offline-db";
 const IDB_VERSION = 1;
 const AUDIO_STORE = "audio_files";
-const COVER_CACHE = "music-player-covers-v3";
+const COVER_CACHE = "music-player-covers-v1";
 
 const DRIVE_UC_HOST = ["drive", "usercontent", "google", "com"].join(".");
 const DRIVE_MAIN_HOST = ["drive", "google", "com"].join(".");
@@ -289,7 +289,7 @@ const coverMemoryUrls = new Map();
 export async function getCoverObjectUrl(fileId, accessToken) {
   if (!fileId) return null;
   if (coverMemoryUrls.has(fileId)) return coverMemoryUrls.get(fileId);
-  const key = new Request("https://local-cache.internal" + encodeURIComponent(fileId));
+  const key = new Request(`https://local-cache.internal{fileId}`);
   if ("caches" in window) {
     try {
       const cache = await caches.open(COVER_CACHE);
