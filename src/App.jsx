@@ -831,8 +831,6 @@ export default function App() {
               track_id: track.id,
               owner_email: email,
               youtube_id: track.youtube_id || null,
-              title: track.title || "",
-              artist: track.artist || "",
               status: "pending",
             },
             { onConflict: "track_id" }
@@ -841,7 +839,7 @@ export default function App() {
           await supabase.from("video_download_queue").delete().eq("track_id", track.id);
         }
         setRawTracks((prev) => {
-          const updated = prev.map((t) => (String(t.id) === trackKey ? { ...t, is_starred: nextStarred } : t));
+          const updated = prev.map((t) => (String(t.id) === trackKey ? { ...t, is_starred: nextStarred, drive_video_id: nextStarred ? t.drive_video_id : null } : t));
           writeJsonToStorage(OFFLINE_TRACKS_KEY, updated);
           return updated;
         });

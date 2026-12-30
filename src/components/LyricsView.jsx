@@ -723,11 +723,9 @@ export default function LyricsView({
             onLoadedData={() => setIsVideoReady(true)}
             onCanPlay={() => setIsVideoReady(true)}
             onError={handleVideoError}
-            className={`w-full h-full object-cover transition-opacity duration-500 ${
-              isVideoReady ? "opacity-45" : "opacity-0"
-            }`}
+            className={`w-full h-full object-cover scale-105 brightness-110 transition-opacity duration-500 ${isVideoReady ? "opacity-75" : "opacity-0"}`}
           />
-          <div className="absolute inset-0 bg-gradient-to-b from-[#0A0A0A]/80 via-[#0E0E0E]/65 to-[#0A0A0A]/90" />
+          <div className="absolute inset-0 bg-gradient-to-b from-black/35 via-black/15 to-black/45" />
         </div>
       )}
 
@@ -743,7 +741,7 @@ export default function LyricsView({
               className="w-full h-full object-cover scale-125 blur-[96px] opacity-30 saturate-150"
             />
           )}
-          <div className="absolute inset-0 bg-gradient-to-br from-[#1A0F0F]/75 via-[#140D0E]/82 to-[#0E0E0E]/92" />
+          <div className="absolute inset-0 bg-gradient-to-b from-black/35 via-black/15 to-black/45" />
         </div>
       )}
 
@@ -811,7 +809,7 @@ export default function LyricsView({
             <div className="w-72 lg:w-80 flex flex-col items-center gap-5">
               <div className="w-72 h-72 lg:w-80 lg:h-80 aspect-square rounded-2xl overflow-hidden relative group bg-[#181818] border border-[#FFFFFF]/10 flex items-center justify-center">
                 {coverUrl ? (
-                  <img src={coverUrl} alt={track?.title || "Обложка"} className={`w-full h-full object-cover object-center ${isYouTubeSource(track?.source) ? "scale-[1.35]" : ""}`} />
+                  <img src={coverUrl} alt={track?.title || "Обложка"} className={`w-full h-full object-cover scale-105 brightness-110 transition-opacity duration-500 ${isVideoReady ? "opacity-75" : "opacity-0"}`} />
                 ) : (
                   <Music size={56} className="text-[#8A8A8A]" />
                 )}
