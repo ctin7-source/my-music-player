@@ -705,31 +705,31 @@ export default function App() {
           });
           audio.evictTrackFromBlobCache(trackKey);
         } catch (err) {
-          setStatusMessage(Не удалось удалить трек из памяти  + (err.message  String(err)));
+          setStatusMessage("Не удалось удалить трек из памяти: " + (err?.message || String(err)));
         }
         return;
       }
 
       if (!track.drive_audio_id) {
-        setStatusMessage(У трека отсутствует файл на Google Диске.);
+        setStatusMessage("У трека отсутствует файл на Google Диске.");
         return;
       }
 
-      setStatusMessage();
-      setDownloadingIds((prev) = new Set(prev).add(trackKey));
+      setStatusMessage("");
+      setDownloadingIds((prev) => new Set(prev).add(trackKey));
 
       try {
         await downloadAndCacheTrack(trackKey, track.drive_audio_id, accessToken, {
-          ownerEmail resolveOwnerEmail(),
-          onTokenUpdated (freshToken) => {
+          ownerEmail: resolveOwnerEmail(),
+          onTokenUpdated: (freshToken) => {
             setAccessToken(freshToken);
             setNeedsDriveReauth(false);
           },
-          allowAuthPrompt true,
+          allowAuthPrompt: true,
         });
-        setCachedIds((prev) = new Set(prev).add(trackKey));
+        setCachedIds((prev) => new Set(prev).add(trackKey));
       } catch (err) {
-        setStatusMessage(Ошибка скачивания  + (err.message  String(err)));
+        setStatusMessage("Ошибка скачивания: " + (err?.message || String(err)));
       } finally {
         setDownloadingIds((prev) => {
           const next = new Set(prev);
@@ -745,50 +745,50 @@ export default function App() {
     (track) => {
       if (!track) return;
       const key = String(track.id);
-      if (downloadingIds.has(key)  cachedIds.has(key)) return;
+      if (downloadingIds.has(key) || cachedIds.has(key)) return;
       setCloudDeleteTrack(track);
     },
     [cachedIds, downloadingIds]
   );
 
   const handleConfirmCloudDelete = useCallback(async () => {
-    if (!cloudDeleteTrack  isDeletingFromCloud) return;
+    if (!cloudDeleteTrack || isDeletingFromCloud) return;
     const track = cloudDeleteTrack;
     const trackKey = String(track.id);
-    const deleteOwner = normalizeEmail(track.owner_email)  resolveOwnerEmail();
+    const deleteOwner = normalizeEmail(track.owner_email) || resolveOwnerEmail();
 
     setIsDeletingFromCloud(true);
-    setStatusMessage();
+    setStatusMessage("");
 
     try {
-      await supabase.from(drive_delete_queue).insert({
-        owner_email deleteOwner,
-        drive_audio_id track.drive_audio_id  null,
-        drive_cover_id track.drive_cover_id  null,
-        drive_video_id track.drive_video_id  null,
-        youtube_id track.youtube_id  null,
-        yandex_track_id track.yandex_track_id  null,
-        title track.title  null,
-        artist track.artist  null,
+      await supabase.from("drive_delete_queue").insert({
+        owner_email: deleteOwner,
+        drive_audio_id: track.drive_audio_id || null,
+        drive_cover_id: track.drive_cover_id || null,
+        drive_video_id: track.drive_video_id || null,
+        youtube_id: track.youtube_id || null,
+        yandex_track_id: track.yandex_track_id || null,
+        title: track.title || null,
+        artist: track.artist || null,
       });
 
-      await supabase.from(video_download_queue).delete().eq(track_id, trackKey);
+      await supabase.from("video_download_queue").delete().eq("track_id", trackKey);
 
-      const { error } = await supabase.from(tracks).delete().eq(id, track.id);
+      const { error } = await supabase.from("tracks").delete().eq("id", track.id);
       if (error) throw new Error(error.message);
 
-      setIgnoredTracks((prev) = [
+      setIgnoredTracks((prev) => [
         {
-          id `pending_${trackKey}_${Date.now()}`,
-          owner_email deleteOwner,
-          youtube_id track.youtube_id  null,
-          yandex_track_id track.yandex_track_id  null,
-          title track.title  Без названия,
-          artist track.artist  Неизвестный исполнитель,
-          source track.source  (track.yandex_track_id  yandex_likes  youtube),
-          created_at new Date().toISOString(),
-          _isOptimistic true,
-          _addedAt Date.now(),
+          id: `pending_${trackKey}_${Date.now()}`,
+          owner_email: deleteOwner,
+          youtube_id: track.youtube_id || null,
+          yandex_track_id: track.yandex_track_id || null,
+          title: track.title || "Без названия",
+          artist: track.artist || "Неизвестный исполнитель",
+          source: track.source || (track.yandex_track_id ? "yandex_likes" : "youtube"),
+          created_at: new Date().toISOString(),
+          _isOptimistic: true,
+          _addedAt: Date.now(),
         },
         ...prev,
       ]);
@@ -799,7 +799,7 @@ export default function App() {
       }
 
       setRawTracks((prev) => {
-        const updated = prev.filter((t) = String(t.id) !== trackKey);
+        const updated = prev.filter((t) => String(t.id) !== trackKey);
         writeJsonToStorage(OFFLINE_TRACKS_KEY, updated);
         return updated;
       });
@@ -822,7 +822,7 @@ export default function App() {
       audio.evictTrackFromBlobCache(trackKey);
       setCloudDeleteTrack(null);
     } catch (err) {
-      setStatusMessage(Не удалось удалить трек  + (err.message  String(err)));
+      setStatusMessage("Не удалось удалить трек: " + (err?.message || String(err)));
     } finally {
       setIsDeletingFromCloud(false);
     }
